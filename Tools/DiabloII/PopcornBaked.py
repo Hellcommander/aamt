@@ -37,18 +37,33 @@ What the fields mean, as far as it is known:
   CParticleEffect                 f1 the per-platform CLayerGraphCompileCache objects, f3 the attribute list
   CLayerGraphCompileCache         f0 platform name (PC, Switch, PS4, PS5); the objects of that
                                   platform's copy follow it, up to the next one (platform_range)
-  CLayerCompileCache              one layer: f20 name, f17 parent layer, f9 its scripts
+  CLayerGraphCompileCache_LayerSlot / _EventSlot
+                                  the graph (in CLayerGraphCompileCache f3 layer slots, f4 event
+                                  slots): a layer slot's f0 is its layer object, f1 the event slots
+                                  that spawn it, f2 the event slots it emits; an event slot's f1 is
+                                  the layer slot that emits it (absent = 0; -1 for slot 0, the
+                                  effect start). Holds in all 8,820 graphs of the game.
+  CLayerCompileCache              one layer: f20 name, f2 its stream fields, f8 renderers, f7
+                                  samplers, f9 scripts, f16 = OR of (1 << kind) of its scripts
+                                  (every layer), f17 a flag mask (not a parent; the parent comes
+                                  from the graph)
   CLayerCompileCacheField         one field of a layer's particle stream (the layer's f2 lists them):
-                                  f0 0x80000000 + a running number, f1 type (31 float, 33 float3,
-                                  34 float4, 25 int, 5, 1 ...), f2 size in bytes. Field names are
-                                  not in the file; scripts load and store fields by slot ("0", "A",
-                                  "1F" in f5), so what a stored value means (colour, velocity ...)
-                                  is not known yet (2026-11-16)
-  CLayerCompileCacheRenderer      f1 particle input objects, f2 property objects, f4 material (.pkma)
+                                  f0 0x80000000 + field id: 0-6 built in (0 lifeRatio, 1 invLife,
+                                  2 killed, 4 SelfID, 5 ParentID, 6 random seed), a script's
+                                  numbered external N (hex, "0", "A", "1F" in f5) is field 7+N
+                                  (all 135,931 uses checked, types agree); f1 type = VM operand type
+                                  - 1 (31 float, 33 float3, 34 float4, 25 int, 1 bool ...), f2 size
+  CLayerCompileCacheRenderer      f0 kind (0 billboard, 1 ribbon, 2 mesh, 3 triangle, 4 decal,
+                                  5 light, 6 sound), f1 particle input objects, f2 property objects,
+                                  f4 material (.pkma)
   CLayerCompileCacheRendererParticleInput
-                                  the stream inputs a renderer reads: f0 a running number from 100,
-                                  f2 the CLayerCompileCacheField object, f3 its type (as field f1);
-                                  f1 not understood
+                                  a stream field a renderer reads: f1 the index into its layer's
+                                  field list (all 70,651 checked, types agree), f3 the type; f0 the
+                                  role, 100 and up the material's named inputs with f2 their name
+                                  ("Color.Color", "GradientRemap.GradientCursor" ...), below 100
+                                  built in (0 position, 1 size, 2 enabled, 4 axis, 6 rotation ...)
+  (2026-11-29: layer slots, f16/f17, input f1/f2/f0, field ids and script kinds from a study by
+  another session over all 2,206 files, rechecked here on the extracted game files.)
   CLayerCompileCacheRendererProperty
                                   f0 name ("Blend.TextureBase", "General.Mesh", "Transparent.Type" ...),
                                   f1 type code (3 int, 7 float, 14 path, ...), f2 four 32-bit values,
@@ -56,7 +71,9 @@ What the fields mean, as far as it is known:
   CParticleNodeSamplerData_Curve  f17 key times (in order), f18 key values (the same number per key),
                                   f19 tangents (two per value)
   CParticleAttributeDeclaration   f0 name, f14 default value, f44 maximum
-  CCompilerBlobCache              one compiled script ("CPU/CPU_VM" in f0). f1 a small number (1-5).
+  CCompilerBlobCache              one compiled script ("CPU/CPU_VM" in f0). f1 its kind (absent = 0):
+                                  0 spawn, 4 update, 5 the update's second compile (always paired
+                                  with 4), 3 an extra stage, 1/2 rare; not its place in the layer.
                                   f5 the externals the script loads and stores (string indices, -1 = none);
                                   f4 one record of five words per external: 0, type (operand type
                                   minus 1: 1F float, 21 float3, 22 float4, 19 int, 1 bool, -1 a context),
