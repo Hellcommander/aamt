@@ -61,8 +61,10 @@ public static class GameTextCallSiteFixer
         @"""(?<pre>(?:[^""\\]|\\.)*)""\s*\+\s*(?<recv>(?:this\.)?\w+(?:\.\w+)*)\.poss\s*\(\s*""(?<word>[A-Za-z][\w\-]*)""\s*\)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    // (?<nc>\?)? : a null-conditional call (go?.t() ?? "it") is the same obsolete method; it is rewritten to an
+    // explicit null test, see FixSimpleObjectTextCalls.
     static readonly Regex SimpleObjectTextCall = new(
-        @"(?<recv>(?:this|base|[A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)*(?:\[[^\]\r\n]+\])?)\.(?<method>t|an|does|Does|poss)\s*(?<paren>\()",
+        @"(?<recv>(?:this|base|[A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)*(?:\[[^\]\r\n]+\])?)(?<nc>\?)?\.(?<method>t|an|does|Does|poss|Poss)\s*(?<paren>\()",
         RegexOptions.Compiled);
 
     static readonly Regex MakeTitleCaseCall = new(
@@ -520,6 +522,11 @@ public static class GameTextCallSiteFixer
                 HitFilter.IsInsideStringLiteral(content, m.Index))
                 continue;
 
+            // A match that starts right after '.' is the tail of a receiver the pattern cannot express
+            // (Find().t(), a?.b.t()). Rewriting it left the head dangling in front of a string literal.
+            if (m.Index > 0 && content[m.Index - 1] == '.')
+                continue;
+
             var recv = m.Groups["recv"].Value;
             if (!IsSafeReceiver(recv) || recv is "XRL" or "Grammar")
                 continue;
@@ -529,38 +536,279 @@ public static class GameTextCallSiteFixer
 
             var method = m.Groups["method"].Value;
             string token;
+            // Text that follows the fragment as "+ tail": the owned thing of poss(expr) when it is not a literal.
+            string? tail = null;
             // Single: true asked for the name of one item of a stack; the name replacer has the same option.
             var single = args.Any(a => a.Name == "Single" && a.Expression.Trim() == "true") ? ":single" : "";
             if (method == "t")
                 token = "=object.the.name" + single + "=";
             else if (method == "an")
                 token = "=object.a.name" + single + "=";
-            else
+            else if (method is "does" or "Does")
             {
                 // The first argument is the grammatical word represented by the token;
                 // remaining obsolete flags only controlled the legacy string renderer.
                 if (args.Count < 1 || !TryStringLit(args[0], out var word) ||
                     !IsSafeVerb(word))
                     continue;
-                if (method is "does" or "Does")
-                    token = $"=object.{method}:{word}=";
+                token = $"=object.{method}:{word}=";
+            }
+            else
+            {
+                // poss(string text, bool Definite = true) / Poss(...): "<the name>'s <text>" ("your <text>" for
+                // the player). The obsolete message names the replacement: =GameObject.the.name's:withTitles=
+                // followed by the text, =GameObject.a.name's:withTitles= for Definite: false.
+                if (args.Count < 1 || args[0].Name is not (null or "text"))
+                    continue;
+                var definite = args.Count < 2 || args[1].Expression.Trim() != "false";
+                var article = method == "Poss" ? (definite ? "The" : "A") : (definite ? "the" : "a");
+                if (TryStringLit(args[0], out var word) && IsSafeVerb(word))
+                {
+                    if (method == "Poss")
+                        continue; // Poss("word") + "…" belongs to FixPossConcat
+                    token = $"=object.{article}.name's:withTitles= {word}";
+                }
                 else
                 {
-                    var definite = args.Count < 2 || args[1].Expression.Trim() != "false";
-                    token = $"=object.{(definite ? "the" : "a")}.name's:withTitles= {word}";
+                    // poss(GameObject) is another overload with another replacer (=GameObject.poss#GameObject=).
+                    // Without type information the text form is only written when the argument is plainly a
+                    // string: "name's " + <a GameObject> would compile and print the object's debug name.
+                    var owned = args[0].Expression.Trim();
+                    if (!LooksLikeStringExpression(content, m.Index, owned))
+                        continue;
+                    token = $"=object.{article}.name's:withTitles= ";
+                    tail = IsPrimaryExpression(owned) ? owned : "(" + owned + ")";
                 }
             }
 
+            var fragment = "\"" + token + "\".StartReplace().SetObject(" + recv + ").ToString()" +
+                           (tail is null ? "" : " + " + tail);
+            var end = close + 1;
+            string replacement;
+            if (m.Groups["nc"].Success)
+            {
+                // go?.t() gave null for a null object; SetObject(null) would not. Keep the null test, and take
+                // the "?? fallback" along when the call is the whole left side of it.
+                var fallback = "null";
+                var q = SkipSpace(content, end);
+                if (q + 1 < content.Length && content[q] == '?' && content[q + 1] == '?' &&
+                    (q + 2 >= content.Length || content[q + 2] != '=') &&
+                    IsCoalesceLeftBoundary(content, m.Index) &&
+                    TryReadCoalesceRight(content, q + 2, out var rightEnd))
+                {
+                    fallback = content[(q + 2)..rightEnd].Trim();
+                    end = rightEnd;
+                }
+                replacement = "(" + recv + " != null ? " + fragment + " : " + fallback + ")";
+            }
+            else if (tail is not null && IsFollowedByMemberAccess(content, end))
+                replacement = "(" + fragment + ")";
+            else
+                replacement = fragment;
+
             sb.Append(content, last, m.Index - last);
-            sb.Append('"').Append(token).Append("\".StartReplace().SetObject(")
-                .Append(recv).Append(").ToString()");
-            last = close + 1;
+            sb.Append(replacement);
+            last = end;
             local++;
         }
         if (local == 0) return content;
         edits += local;
         sb.Append(content, last, content.Length - last);
         return sb.ToString();
+    }
+
+    // ---- Helpers for expressions the fixer has no type information about --------------------------------
+
+    static readonly Regex StringMemberTail = new(
+        @"\.(?:(?:Short|Base)?DisplayName\w*|DebugName|Blueprint|ToString\(\)|GetDisplayName\([^;]*\))$",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// True only when <paramref name="expr"/> is plainly a string: a literal, a concatenation with one, a
+    /// display-name member, <c>string.X(...)</c>, or an identifier whose visible declaration says
+    /// <c>string</c>. "Unknown" is false, so the caller leaves the site for a human.
+    /// </summary>
+    static bool LooksLikeStringExpression(string content, int useIndex, string expr)
+    {
+        expr = expr.Trim();
+        if (expr.Length == 0 || expr is "null")
+            return false;
+        if (expr[0] == '"' || expr.StartsWith("$\"", StringComparison.Ordinal) ||
+            expr.StartsWith("@\"", StringComparison.Ordinal) || expr.StartsWith("$@\"", StringComparison.Ordinal))
+            return true;
+        if (Regex.IsMatch(expr, @"^(?:string|String)\.\w+\("))
+            return true;
+        var parts = SplitTopLevel(expr, '+');
+        if (parts.Count > 1)
+            return parts.Any(p => p.Length > 0 && (p[0] == '"' || p.StartsWith("$\"", StringComparison.Ordinal)));
+        if (Regex.IsMatch(expr, @"^[A-Za-z_]\w*$"))
+            return IsDeclaredString(content, useIndex, expr);
+        return Regex.IsMatch(expr, @"^[A-Za-z_][\w\.\(\)\[\]]*$") && StringMemberTail.IsMatch(expr);
+    }
+
+    /// <summary>
+    /// The nearest declaration of <paramref name="name"/> before <paramref name="useIndex"/> is a
+    /// <c>string</c> (parameter, local or field) and its scope is still open at the use.
+    /// </summary>
+    static bool IsDeclaredString(string content, int useIndex, string name)
+    {
+        var declaration = new Regex(
+                @"(?<![\w.])(?<type>[A-Za-z_][\w.]*(?:<[^<>;(){}]*>)?(?:\[\])?\??)\s+" + Regex.Escape(name) +
+                @"\b(?=\s*(?:[=,;)]|in\b))")
+            .Matches(content[..useIndex]).Cast<Match>()
+            .LastOrDefault(d => d.Groups["type"].Value is not ("return" or "new" or "in" or "is" or "as" or
+                "out" or "ref" or "await" or "throw" or "case" or "else" or "yield" or "typeof" or "nameof"));
+        if (declaration is null)
+            return false;
+        var type = declaration.Groups["type"].Value;
+        if (type == "var")
+        {
+            var init = content[(declaration.Index + declaration.Length)..useIndex].TrimStart();
+            if (!Regex.IsMatch(init, @"^=\s*\$?@?"""))
+                return false;
+        }
+        else if (type is not ("string" or "String" or "System.String"))
+            return false;
+
+        // The declaration must still be in scope: no block that was open at the declaration closes before the use.
+        var depth = 0;
+        for (var i = declaration.Index; i < useIndex; i++)
+        {
+            var c = content[i];
+            if (c is '"' or '\'')
+            {
+                i = CsText.SkipStringLite(content, i);
+                continue;
+            }
+            if (c == '{') depth++;
+            else if (c == '}' && --depth < 0) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Split at <paramref name="separator"/> outside strings and brackets; parts are trimmed.</summary>
+    static List<string> SplitTopLevel(string expr, char separator)
+    {
+        var parts = new List<string>();
+        var depth = 0;
+        var start = 0;
+        for (var i = 0; i < expr.Length; i++)
+        {
+            var c = expr[i];
+            if (c is '"' or '\'')
+            {
+                i = CsText.SkipStringLite(expr, i);
+                continue;
+            }
+            if (c is '(' or '[' or '{') depth++;
+            else if (c is ')' or ']' or '}') depth--;
+            else if (c == separator && depth == 0)
+            {
+                parts.Add(expr[start..i].Trim());
+                start = i + 1;
+            }
+        }
+        parts.Add(expr[start..].Trim());
+        return parts;
+    }
+
+    /// <summary>
+    /// A name, member chain, call, indexer or single literal: something that can follow "+" without brackets.
+    /// </summary>
+    static bool IsPrimaryExpression(string expr)
+    {
+        expr = expr.Trim();
+        if (expr.Length == 0) return false;
+        if (expr[0] == '"')
+            return CsText.SkipStringLite(expr, 0) == expr.Length - 1;
+        var depth = 0;
+        for (var i = 0; i < expr.Length; i++)
+        {
+            var c = expr[i];
+            if (c is '"' or '\'')
+            {
+                i = CsText.SkipStringLite(expr, i);
+                continue;
+            }
+            if (c is '(' or '[') depth++;
+            else if (c is ')' or ']') depth--;
+            else if (depth == 0 && !(char.IsLetterOrDigit(c) || c is '_' or '.'))
+                return false;
+        }
+        return depth == 0;
+    }
+
+    static bool IsFollowedByMemberAccess(string content, int index)
+    {
+        var i = SkipSpace(content, index);
+        if (i >= content.Length) return false;
+        if (content[i] is '.' or '[') return true;
+        return content[i] is '?' or '!' && i + 1 < content.Length && content[i + 1] is '.' or '[';
+    }
+
+    /// <summary>
+    /// True when the expression starting at <paramref name="start"/> is the whole left operand of a following
+    /// <c>??</c>: it opens an argument, an assignment, a return or a conditional arm. After a binary operator
+    /// ("a" + go?.t() ?? "it") the left operand is the larger expression, and the fallback is left where it is.
+    /// </summary>
+    static bool IsCoalesceLeftBoundary(string content, int start)
+    {
+        var b = SkipSpaceBack(content, start - 1);
+        if (b < 0) return true;
+        var c = content[b];
+        if (c is '(' or ',' or '[' or '{' or ';' or ':' or '?') return true;
+        if (c == '=')
+            return b == 0 || content[b - 1] is not ('=' or '!' or '<' or '>');
+        if (c == '>')
+            return b > 0 && content[b - 1] == '='; // => expression body or lambda
+        return b >= 5 && string.CompareOrdinal(content, b - 5, "return", 0, 6) == 0 &&
+               (b == 5 || !IsIdentChar(content[b - 6]));
+    }
+
+    /// <summary>
+    /// End (exclusive) of the right operand of <c>??</c> starting at <paramref name="start"/>: up to the
+    /// closing bracket, comma or semicolon of the enclosing expression. False when a conditional operator
+    /// follows, because the operand would then be only part of what "??" applies to.
+    /// </summary>
+    static bool TryReadCoalesceRight(string content, int start, out int end)
+    {
+        end = -1;
+        var depth = 0;
+        for (var i = start; i < content.Length; i++)
+        {
+            var c = content[i];
+            if (c is '"' or '\'')
+            {
+                i = CsText.SkipStringLite(content, i);
+                continue;
+            }
+            if (c is '(' or '[' or '{')
+            {
+                depth++;
+                continue;
+            }
+            if (c is ')' or ']' or '}')
+            {
+                if (depth-- > 0) continue;
+                end = i;
+                break;
+            }
+            if (depth > 0) continue;
+            if (c is ',' or ';')
+            {
+                end = i;
+                break;
+            }
+            if (c == ':') return false;
+            if (c == '?')
+            {
+                var next = i + 1 < content.Length ? content[i + 1] : '\0';
+                if (next == '?') { i++; continue; }      // a ?? b ?? c is right-associative
+                if (next is '.' or '[') continue;        // null-conditional access inside the operand
+                return false;                            // conditional operator
+            }
+        }
+        return end > start && content[start..end].Trim().Length > 0;
     }
 
     static string FixMakeTitleCase(string content, ref int edits)
@@ -633,11 +881,26 @@ public static class GameTextCallSiteFixer
         return next;
     }
 
+    // A file with its own DidX(...) helper: an unqualified DidX( there is that helper (or its declaration),
+    // not IComponent<GameObject>.DidX. Calls through a receiver (part.DidX(...)) are still the game's method.
+    static readonly Regex OwnDidXDeclaration = new(
+        @"\b(?:void|bool|string|int)\s+DidX\s*\(",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// <c>DidX(Verb, Extra, EndMark, SubjectOverride, Color, ColorAsGoodFor, ColorAsBadFor, UseFullNames,
+    /// IndefiniteSubject, SubjectPossessedBy, Source, DescribeSubjectDirection, DescribeSubjectDirectionLate,
+    /// AlwaysVisible, FromDialog, UsePopup, UseVisibilityOf, ExpectMessage)</c>, positional or named, to
+    /// <c>"=subject.Does:verb= extra.".StartReplace().SetSubject(basis).EmitMessage(...)</c>.
+    /// The old method wrote <c>EndMark ?? "."</c>, put Extra after a space, and ignored the colour targets
+    /// when an explicit Color was given; the rewrite keeps all three.
+    /// </summary>
     static string FixSimpleDidX(string content, ref int edits)
     {
         var sb = new StringBuilder(content.Length + 64);
         var last = 0;
         var localEdits = 0;
+        var declaresOwnDidX = OwnDidXDeclaration.IsMatch(content);
 
         foreach (Match m in DidXCall.Matches(content))
         {
@@ -650,24 +913,40 @@ public static class GameTextCallSiteFixer
                 continue;
             if (args.Count == 0)
                 continue;
+
+            var identIndex = CallIdentIndex(m, "DidX");
+            var replaceStart = Math.Min(m.Index, DottedReceiverStart(content, identIndex));
+            var receiverChain = ReceiverChain(content, replaceStart, identIndex);
+            if (declaresOwnDidX && receiverChain is null or "this" or "base")
+                continue;
+
             string verb;
+            string? verbExpr = null;
             string? explicitSubject = null;
             if (!TryStringValue(content, args[0], m.Index, out verb))
             {
-                var isVerb = Regex.Match(args[0].Expression.Trim(),
+                var first = args[0].Name is null or "Verb" ? args[0].Expression.Trim() : "";
+                var isVerb = Regex.Match(first,
                     @"^(?<recv>(?:this\.)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.Is$");
-                if (!isVerb.Success)
+                if (isVerb.Success)
+                {
+                    explicitSubject = isVerb.Groups["recv"].Value;
+                    verb = "are";
+                }
+                else if (Regex.IsMatch(first, @"^[A-Za-z_]\w*$") && IsDeclaredString(content, m.Index, first))
+                    verbExpr = first; // a verb only known at run time: the template is put together around it
+                else
                     continue;
-                explicitSubject = isVerb.Groups["recv"].Value;
-                verb = "are";
             }
-            if (!IsSafeVerb(verb))
+            if (verbExpr is null && !IsSafeVerb(verb))
                 continue;
 
             string? extra = null;
             string? extraExpr = null;
-            string endMark = "";
+            string? endMark = null;
             var fromDialog = (bool?)null;
+            var usePopup = false;
+            var alwaysVisible = false;
             string? colorGood = null;
             string? colorBad = null;
             char? color = null;
@@ -676,74 +955,125 @@ public static class GameTextCallSiteFixer
 
             foreach (var a in args)
             {
+                var expr = a.Expression.Trim();
                 if (a.Name is null)
                 {
                     positionalSeen++;
-                    if (positionalSeen == 1) continue; // verb
-                    if (positionalSeen == 2 && TryStringValue(content, a, m.Index, out var ex))
+                    switch (positionalSeen)
                     {
-                        extra = ex;
-                        continue;
+                        case 1: // Verb
+                            break;
+                        case 2: // Extra
+                            if (TryStringValue(content, a, m.Index, out var ex))
+                                extra = ex;
+                            else if (expr != "null")
+                                extraExpr = expr;
+                            break;
+                        case 3: // EndMark
+                            if (expr == "null")
+                                break;
+                            if (TryStringValue(content, a, m.Index, out var em) && em.Length <= 3)
+                                endMark = em;
+                            else
+                                ok = false;
+                            break;
+                        case 4: // SubjectOverride (a string that replaces the subject's name: no template for it)
+                        case 5: // Color
+                            if (expr == "null")
+                                break;
+                            if (TryStringValue(content, a, m.Index, out var colorText) &&
+                                (colorText.Length == 0 || TryColorChar(colorText, out _)))
+                            {
+                                if (TryColorChar(colorText, out var colorChar))
+                                    color ??= colorChar;
+                            }
+                            else
+                                ok = false;
+                            break;
+                        case 6: // ColorAsGoodFor
+                            if (expr != "null") colorGood = expr;
+                            break;
+                        case 7: // ColorAsBadFor
+                            if (expr != "null") colorBad = expr;
+                            break;
+                        case 14: // AlwaysVisible
+                        case 15: // FromDialog
+                        case 16: // UsePopup
+                            if (expr is not ("true" or "false"))
+                                ok = false;
+                            else if (expr == "true")
+                            {
+                                if (positionalSeen == 14) alwaysVisible = true;
+                                else if (positionalSeen == 15) fromDialog = true;
+                                else usePopup = true;
+                            }
+                            break;
+                        default:
+                            // UseFullNames, IndefiniteSubject, SubjectPossessedBy, Source, the direction flags,
+                            // UseVisibilityOf, ExpectMessage: only their defaults (or the basis object itself)
+                            // can be dropped. Anything else changes the sentence, so the call is left alone.
+                            if (!IsIgnorableDidXPositional(expr))
+                                ok = false;
+                            break;
                     }
-                    if (positionalSeen == 2 && a.Expression.Trim() != "null")
-                    {
-                        extraExpr = a.Expression.Trim();
-                        continue;
-                    }
-                    if (positionalSeen == 3 &&
-                        TryStringValue(content, a, m.Index, out var em) && em.Length <= 3)
-                    {
-                        endMark = em;
-                        continue;
-                    }
-                    if (positionalSeen is 4 or 5 &&
-                        TryStringValue(content, a, m.Index, out var colorText) &&
-                        (colorText.Length == 0 || TryColorChar(colorText, out _)))
-                    {
-                        if (TryColorChar(colorText, out var colorChar))
-                            color ??= colorChar;
-                        continue;
-                    }
-                    if (positionalSeen >= 4 && IsSafeReceiver(a.Expression.Trim()))
-                    {
-                        explicitSubject ??= a.Expression.Trim();
-                        continue;
-                    }
-                    // Obsolete DidX has many trailing ColorString/bool/GameObject defaults.
-                    if (IsIgnorableDidXPositional(a.Expression.Trim()))
-                        continue;
-                    ok = false;
-                    break;
+                    if (!ok) break;
+                    continue;
                 }
 
                 switch (a.Name)
                 {
                     case "Verb":
-                        if (!TryStringValue(content, a, m.Index, out verb) || !IsSafeVerb(verb)) ok = false;
+                        if (verbExpr is null && explicitSubject is null &&
+                            (!TryStringValue(content, a, m.Index, out verb) || !IsSafeVerb(verb))) ok = false;
                         break;
                     case "Extra":
-                        if (!TryStringValue(content, a, m.Index, out extra!))
-                            extraExpr = a.Expression.Trim();
+                        if (TryStringValue(content, a, m.Index, out var namedExtra))
+                            extra = namedExtra;
+                        else if (expr != "null")
+                            extraExpr = expr;
                         break;
                     case "EndMark":
-                        if (!TryStringValue(content, a, m.Index, out endMark!) || endMark.Length > 3) ok = false;
+                        if (expr == "null")
+                            break;
+                        if (TryStringValue(content, a, m.Index, out var namedMark) && namedMark.Length <= 3)
+                            endMark = namedMark;
+                        else
+                            ok = false;
+                        break;
+                    case "Color":
+                        if (expr == "null")
+                            break;
+                        if (TryStringValue(content, a, m.Index, out var namedColor) &&
+                            TryColorChar(namedColor, out var namedColorChar))
+                            color ??= namedColorChar;
+                        else
+                            ok = false;
                         break;
                     case "FromDialog":
-                        if (a.Expression.Trim() is "true" or "false")
-                            fromDialog = a.Expression.Trim() == "true";
+                        if (expr is "true" or "false")
+                            fromDialog = expr == "true";
                         else ok = false;
                         break;
+                    case "UsePopup":
+                    case "AlwaysVisible":
+                        if (expr is not ("true" or "false"))
+                            ok = false;
+                        else if (expr == "true")
+                        {
+                            if (a.Name == "UsePopup") usePopup = true;
+                            else alwaysVisible = true;
+                        }
+                        break;
                     case "ColorAsGoodFor":
-                        colorGood = a.Expression.Trim();
+                        if (expr != "null") colorGood = expr;
                         break;
                     case "ColorAsBadFor":
-                        colorBad = a.Expression.Trim();
+                        if (expr != "null") colorBad = expr;
                         break;
                     case "UseFullNames":
                     case "IndefiniteSubject":
                     case "DescribeSubjectDirection":
                     case "DescribeSubjectDirectionLate":
-                    case "AlwaysVisible":
                     case "SubjectPossessedBy":
                     case "PossessiveObject":
                         break;
@@ -756,35 +1086,58 @@ public static class GameTextCallSiteFixer
 
             if (!ok) continue;
 
-            var identIndex = CallIdentIndex(m, "DidX");
-            var replaceStart = Math.Min(m.Index, DottedReceiverStart(content, identIndex));
-            var subject = explicitSubject ??
-                InferDidXSubject(content, m.Index, ReceiverChain(content, replaceStart, identIndex));
-            var template = extra is not null
-                ? $"=subject.Does:{verb}= {extra}{endMark}"
-                : extraExpr is not null
-                    ? $"=subject.Does:{verb}= =extra={endMark}"
-                    : $"=subject.Does:{verb}={endMark}";
+            var subject = explicitSubject ?? InferDidXSubject(content, m.Index, receiverChain);
+            var mark = endMark ?? ".";
+            if (string.IsNullOrEmpty(extra)) extra = null;
+            // Old AppendWithSpaceIfNeeded: no space in front of an Extra that opens with , ; or .
+            var gap = extra is not null && extra[0] is ',' or ';' or '.' ? "" : " ";
+
+            string chain;
+            if (verbExpr is null)
+            {
+                var template = extra is not null
+                    ? $"=subject.Does:{verb}={gap}{extra}{mark}"
+                    : extraExpr is not null
+                        ? $"=subject.Does:{verb}= =extra={mark}"
+                        : $"=subject.Does:{verb}={mark}";
+                chain = "\"" + template + "\".StartReplace().SetSubject(" + subject + ")";
+                if (extraExpr is not null)
+                    chain += ".SetArgument(\"extra\", " + extraExpr + ")";
+            }
+            else
+            {
+                string built;
+                if (extraExpr is null)
+                    built = "\"=subject.Does:\" + " + verbExpr + " + \"=" + (extra is null ? "" : gap + extra) + mark + "\"";
+                else if (Regex.IsMatch(extraExpr, @"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$"))
+                    // A name can be read twice: leave the space out when there is nothing to say, as the old call did.
+                    built = "\"=subject.Does:\" + " + verbExpr + " + \"=\" + (string.IsNullOrEmpty(" + extraExpr +
+                            ") ? \"\" : \" \" + " + extraExpr + ") + \"" + mark + "\"";
+                else
+                    built = "\"=subject.Does:\" + " + verbExpr + " + \"= \" + (" + extraExpr + ") + \"" + mark + "\"";
+                chain = "(" + built + ").StartReplace().SetSubject(" + subject + ")";
+            }
 
             var emitParts = new List<string>();
             if (color is char colorValue)
                 emitParts.Add("'" + EscapeCharLiteral(colorValue) + "'");
             if (fromDialog is bool fd)
                 emitParts.Add($"FromDialog: {(fd ? "true" : "false")}");
-            if (!string.IsNullOrEmpty(colorGood))
+            if (usePopup)
+                emitParts.Add("UsePopup: true");
+            if (alwaysVisible)
+                emitParts.Add("AlwaysVisible: true");
+            // With an explicit Color the old method passed no colour target on.
+            if (color is null && !string.IsNullOrEmpty(colorGood))
                 emitParts.Add($"ColorAsGoodFor: {colorGood}");
-            if (!string.IsNullOrEmpty(colorBad))
+            if (color is null && !string.IsNullOrEmpty(colorBad))
                 emitParts.Add($"ColorAsBadFor: {colorBad}");
             var emit = emitParts.Count == 0
                 ? "EmitMessage()"
                 : $"EmitMessage({string.Join(", ", emitParts)})";
 
             sb.Append(content, last, replaceStart - last);
-            sb.Append('"').Append(template).Append("\".StartReplace().SetSubject(")
-                .Append(subject).Append(')');
-            if (extraExpr is not null)
-                sb.Append(".SetArgument(\"extra\", ").Append(extraExpr).Append(')');
-            sb.Append('.').Append(emit);
+            sb.Append(chain).Append('.').Append(emit);
             last = close + 1;
             localEdits++;
         }
@@ -867,10 +1220,19 @@ public static class GameTextCallSiteFixer
         if (string.IsNullOrEmpty(chain) || chain is "this" or "base")
             return null;
         var parts = chain.Split('.');
+        var offObject = false;
         while (parts.Length >= 2 && ComponentReceiverLeaves.Contains(parts[^1]))
+        {
             parts = parts[..^1];
+            offObject = true;
+        }
         var subject = string.Join(".", parts);
-        return IsSafeReceiver(subject) && subject is not "this" and not "base" ? subject : null;
+        if (!IsSafeReceiver(subject) || subject is "this" or "base")
+            return null;
+        // DidX exists on IComponent<GameObject> only. A receiver that is not a part read off an object
+        // (who.Physics) is therefore itself a part or an effect, and the message is about the object it
+        // sits on: GetBasisGameObject() is ParentObject for a part and Object for an effect.
+        return offObject ? subject : subject + ".GetBasisGameObject()";
     }
 
     static bool IsIdentChar(char c) => char.IsLetterOrDigit(c) || c == '_';
@@ -978,6 +1340,8 @@ public static class GameTextCallSiteFixer
             string? extraLit = null;
             string? extraExpr = null;
             string endMark = "";
+            // Messaging.XDidY writes EndMark ?? ".": a call without an end mark still ends in a full stop.
+            var endMarkGiven = false;
             bool? fromDialog = null;
             string? colorGood = null;
             string? colorBad = null;
@@ -1006,6 +1370,7 @@ public static class GameTextCallSiteFixer
                         endMark.Length > 3 || !IsPunctuationEndMark(endMark))
                         ok = false;
                     if (!ok) break;
+                    endMarkGiven = true;
                     continue;
                 }
                 if (a.Name is "ColorAsBadFor" or "ColorAsGoodFor")
@@ -1052,6 +1417,7 @@ public static class GameTextCallSiteFixer
                     mark.Length <= 3 && IsPunctuationEndMark(mark))
                 {
                     endMark = mark;
+                    endMarkGiven = true;
                     continue;
                 }
                 if (i is 4 or 5 && TryStringValue(content, a, m.Index, out var colorText) &&
@@ -1071,6 +1437,8 @@ public static class GameTextCallSiteFixer
             }
             if (!ok) continue;
 
+            if (!endMarkGiven)
+                endMark = ".";
             string template;
             var extraArg = "";
             if (extraLit is not null)
@@ -1193,6 +1561,8 @@ public static class GameTextCallSiteFixer
             string extra = "";
             string? extraExpr = null;
             string endMark = "";
+            // Messaging.XDidYToZ writes EndMark ?? "." as well.
+            var endMarkGiven = false;
             string? colorGood = null;
             string? colorBad = null;
             var fromDialog = false;
@@ -1224,9 +1594,10 @@ public static class GameTextCallSiteFixer
                 if (expr is "null" or "true" or "false" || IsSafeReceiver(expr)) continue;
                 if (TryStringValue(content, a, m.Index, out var lit))
                 {
-                    if (lit.Length <= 3 && IsPunctuationEndMark(lit) && endMark.Length == 0)
+                    if (lit.Length <= 3 && IsPunctuationEndMark(lit) && !endMarkGiven)
                     {
                         endMark = lit;
+                        endMarkGiven = true;
                         continue;
                     }
                     if (extra.Length == 0)
@@ -1247,7 +1618,7 @@ public static class GameTextCallSiteFixer
             if (prep.Length > 0) template += " " + prep;
             template += " =object.the.name=" + extra;
             if (extraExpr is not null) template += " =extra=";
-            template += endMark;
+            template += endMarkGiven ? endMark : ".";
             var replaceStart = ReplaceStartForCall(content, m, "XDidYToZ");
             sb.Append(content, last, replaceStart - last);
             sb.Append('"').Append(template).Append("\".StartReplace().SetSubject(")
@@ -1746,6 +2117,8 @@ public static class GameTextCallSiteFixer
                 continue;
             var extra = "";
             var endMark = "";
+            // DidXToY forwards to Messaging.XDidYToZ: EndMark ?? ".".
+            var endMarkGiven = false;
             string? colorGood = null;
             string? colorBad = null;
             var fromDialog = false;
@@ -1778,7 +2151,10 @@ public static class GameTextCallSiteFixer
                 if (TryStringValue(content, a, m.Index, out var lit))
                 {
                     if (lit.Length <= 3 && IsPunctuationEndMark(lit))
+                    {
                         endMark = lit;
+                        endMarkGiven = true;
+                    }
                     else if (extra.Length == 0)
                         extra = " " + lit;
                     else
@@ -1798,7 +2174,7 @@ public static class GameTextCallSiteFixer
             sb.Append("\"=subject.Does:").Append(verb)
                 .Append("=");
             if (prep.Length > 0) sb.Append(' ').Append(prep);
-            sb.Append(" =object.the.name=").Append(extra).Append(endMark)
+            sb.Append(" =object.the.name=").Append(extra).Append(endMarkGiven ? endMark : ".")
                 .Append("\".StartReplace().SetSubject(")
                 .Append(subject).Append(").SetObject(").Append(obj).Append(')');
             var emitArgs = new List<string>();

@@ -30,6 +30,7 @@ spec.json:
     "lod": 2                 which LOD files to draw (a sprite is small; 2 is plenty)
     "light": {"ambient": 0.45, "diffuse": 1.0, "gain": 1.15, "from": [-0.45, 0.75, 0.5]}
     "scale": 1.0             on top of the definition's own scale
+    "trans": 1               see-through layers (COF draw effect; 1 = half, 3 = the Gloam's glow)
 
 The camera (found by fitting stock HD bodies to their own sprites): 30 degrees down, 8 * sqrt(2)
 pixels per model unit (a model unit is a foot, two to a subtile), mirrored left to right; a
@@ -478,7 +479,7 @@ def build(spec, files, out_dir, sheets=None, only=None, frames_only=False, log=p
                int(solid[:, 1].max() - origin[0]), int(solid[:, 0].max() - origin[1]))
         weapon = info.get('weapon', 'hth')
         dcc = LegacySprite.encode(stored, origin, palette)
-        cof = LegacySprite.encode_cof(frames, count, box, info['speed'], ('tr',), info.get('events'), weapon)
+        cof = LegacySprite.encode_cof(frames, count, box, info['speed'], ('tr',), info.get('events'), weapon, spec.get('trans'))
         written = {f'global/monsters/{token}/tr/{token}trlit{mode}{weapon}.dcc': dcc,
                    f'global/monsters/{token}/cof/{token}{mode}{weapon}.cof': cof}
         if not frames_only:

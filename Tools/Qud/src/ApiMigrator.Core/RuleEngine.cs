@@ -256,6 +256,17 @@ public sealed class RuleEngine
                 });
             }
 
+            // SerializationReader.ModVersions (obsolete) → Reader.Version indexer / TryGet.
+            var (modVerFixed, modVerIndexer, modVerTryGet) = ModVersionsFixer.Fix(working);
+            if (modVerIndexer + modVerTryGet > 0)
+            {
+                working = modVerFixed;
+                if (modVerIndexer > 0)
+                    fixes.Add(new AppliedFix { RuleName = ModVersionsFixer.FixRuleName, Count = modVerIndexer });
+                if (modVerTryGet > 0)
+                    fixes.Add(new AppliedFix { RuleName = ModVersionsFixer.FixRuleNameTryGet, Count = modVerTryGet });
+            }
+
             var (expFixed, expEdits) = CachedDoubleSemicolonExpansionFixer.Fix(working);
             if (expEdits > 0)
             {
@@ -565,6 +576,7 @@ public sealed class RuleEngine
                     Message = dr.Entry.ObsoleteMessage,
                     NeedsManual = dr.Entry.NeedsManual,
                     Text = GetLineText(content, m.Index).Trim(),
+                    IsObsoleteApiMatch = true,
                 });
             }
         }
@@ -576,6 +588,9 @@ public sealed class RuleEngine
             hits.AddRange(LiquidXmlAdviceScanner.Scan(content));
             hits.AddRange(TextBuilderHalfMigrationScanner.Scan(content));
             hits.AddRange(RemovedGameApiFixer.Scan(content));
+            // The dump's pattern for this member ("SerializationReader.ModVersions") never matches a call site,
+            // which reads "<reader variable>.ModVersions".
+            hits.AddRange(ModVersionsFixer.Scan(content));
         }
 
         hits.AddRange(LiquidXmlRenderAdviceScanner.Scan(content));

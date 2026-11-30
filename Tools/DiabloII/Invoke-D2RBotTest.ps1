@@ -20,6 +20,9 @@ param(
     [string]$Mod = 'D2RMM',
     [string]$GameArgs = '-txt',
     [int]$TimeoutSec = 300,
+    # The game is a GPU job: the toolkit GPU hub lease is taken before the launch (another job holding
+    # it, or a busy card, makes the game wait this long and then not start at all).
+    [int]$GpuWaitSec = 120,
     [switch]$NoWait
 )
 $ErrorActionPreference = 'Stop'
@@ -50,17 +53,80 @@ $lines = if ($Script) { Get-Content $Script } else { $Commands }
 # No byte order mark, and a line feed after the last line: the plugin runs complete lines only.
 [IO.File]::WriteAllText((Join-Path $run 'script.txt'), (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
 
+# One CUDA job at a time, and the game is one (2026-11-26: launched beside an SD job, the PC hard-reset).
+# A holder process takes the GPU hub's job lease (it waits for other jobs, evicts left-over model servers,
+# refuses while Ollama has a model loaded, waits for a clear card), keeps it while the game runs and
+# gives it back once the game is closed, so no GPU job starts beside the game. See Tools\Common\gpu_hub.py.
+$hub = Join-Path $PSScriptRoot '..\Common\gpu_hub.py'
+$python = if ($env:AAMT_PYTHON) { $env:AAMT_PYTHON } else { (Get-Command python -ErrorAction SilentlyContinue).Source }
+if (-not $python) { throw 'Python not found (needed for the GPU lease; set AAMT_PYTHON). The game was not started.' }
+$gpuReady = Join-Path $run 'gpu.ready'
+$gpuStop = Join-Path $run 'gpu.stop'
+$gpuLog = Join-Path $run 'gpu_hub.log'
+$gpuLabel = 'D2R bot test: ' + $(if ($Script) { Split-Path $Script -Leaf } else { 'commands' })
+$holderArgs = '"{0}" --hold-for-game --label "{1}" --timeout {2} --start-timeout 180 --ready-file "{3}" --stop-file "{4}"' -f `
+    $hub, $gpuLabel, $GpuWaitSec, $gpuReady, $gpuStop
+$holder = Start-Process -FilePath $python -ArgumentList $holderArgs -WindowStyle Hidden -PassThru `
+    -RedirectStandardError $gpuLog -RedirectStandardOutput (Join-Path $run 'gpu_hub.out')
+Write-Host "Taking the GPU lease (up to $GpuWaitSec s)..."
+while (-not (Test-Path $gpuReady)) {
+    if ($holder.HasExited) {
+        if (Test-Path $gpuLog) { Get-Content $gpuLog | Write-Host }
+        $why = switch ($holder.ExitCode) { 2 { 'another GPU job holds the lease or the card is busy' } 3 { 'the GPU is lost (reboot)' }
+            4 { 'Ollama has a model loaded' } 5 { 'the game is running already' } default { "exit $($holder.ExitCode)" } }
+        throw "No GPU lease ($why): the game was not started."
+    }
+    Start-Sleep -Milliseconds 500
+}
+
+# Bot runs cheat levels, kills and skills; none of that may count towards the user's achievements
+# (2026-11-29: a run's "cheat level 99" completed the level 99 achievement). The local tracker is
+# copied into the run folder and made read-only while the game runs, then put back as it was.
+$tracker = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Saved Games\Diablo II Resurrected\AchievementTracker.json'
+$trackerCopy = Join-Path $run 'AchievementTracker.json.bak'
+if (Test-Path $tracker) {
+    Copy-Item -LiteralPath $tracker -Destination $trackerCopy -Force
+    (Get-Item -LiteralPath $trackerCopy).IsReadOnly = $false
+    (Get-Item -LiteralPath $tracker).IsReadOnly = $true
+    Write-Host "Achievements read-only for the run (copy: $trackerCopy)."
+}
+# Restores the tracker once no game process is left; the same code runs inline or in a watcher.
+$restoreCode = @'
+param($tracker, $copy)
+while (Get-Process -Name 'D2RLoader', 'D2R' -ErrorAction SilentlyContinue) { Start-Sleep -Seconds 2 }
+if (Test-Path -LiteralPath $copy) {
+    if (Test-Path -LiteralPath $tracker) { (Get-Item -LiteralPath $tracker).IsReadOnly = $false }
+    Copy-Item -LiteralPath $copy -Destination $tracker -Force
+    (Get-Item -LiteralPath $tracker).IsReadOnly = $false
+}
+'@
+function Restore-Achievements { & ([scriptblock]::Create($restoreCode)) $tracker $trackerCopy }
+
 $started = Get-Date
 $env:BOTHARNESS_DIR = $run
 try {
     $arguments = (@('-mod', $Mod, $GameArgs) | Where-Object { $_ }) -join ' '
     $process = Start-Process -FilePath (Join-Path $Root 'D2RLoader.exe') -ArgumentList $arguments -WorkingDirectory $Root -PassThru
+} catch {
+    New-Item -ItemType File -Force $gpuStop | Out-Null  # the holder gives the lease back
+    Restore-Achievements
+    throw
 } finally {
     Remove-Item Env:BOTHARNESS_DIR
 }
 Write-Host "Run folder: $run"
 if ($NoWait) {
+    # This script ends now, so a hidden watcher puts the achievements back once the game is closed.
+    if (Test-Path $trackerCopy) {
+        $watcher = Join-Path $run 'restore_achievements.ps1'
+        [IO.File]::WriteAllText($watcher, $restoreCode, (New-Object Text.UTF8Encoding $false))
+        Start-Sleep -Seconds 5  # D2RLoader starts D2R; let it appear before the watcher looks
+        Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList `
+            ('-NoProfile -ExecutionPolicy Bypass -File "{0}" "{1}" "{2}"' -f $watcher, $tracker, $trackerCopy) | Out-Null
+    }
     Write-Host 'Started. Add lines to script.txt (end with "exit"); read result.log and shots\ in the run folder.'
+    Write-Host "The GPU lease is held until the game is closed (pid $($holder.Id), log gpu_hub.log)."
+    Write-Host 'Achievements are put back (and writable again) once the game is closed.'
     exit 0
 }
 
@@ -75,9 +141,13 @@ while (Get-Process -Name 'D2RLoader', 'D2R' -ErrorAction SilentlyContinue) {
     }
     Start-Sleep -Milliseconds 500
 }
+Restore-Achievements
 
 if (Test-Path $log) { Get-Content $log | Write-Host } else { Write-Host 'No result.log: the plugin did not load (see d2rloader\logs).' }
 if ($timedOut) { Write-Host "TIMEOUT: the game was still running after $TimeoutSec s and was stopped." }
+if (Test-Path $gpuLog) {
+    Select-String -Path $gpuLog -Pattern 'WARNING' | ForEach-Object { Write-Host "GPU: $($_.Line)" }
+}
 $crashes = Join-Path $Root 'd2rloader\crashes'
 if (Test-Path $crashes) {
     Get-ChildItem $crashes -Recurse -File | Where-Object { $_.LastWriteTime -ge $started } | ForEach-Object { Write-Host "CRASH REPORT: $($_.FullName)" }

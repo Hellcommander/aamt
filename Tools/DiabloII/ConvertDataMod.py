@@ -686,6 +686,7 @@ function applyTable(path, patch) {
   });
   const used = new Set();
   const rows = [];
+  const fresh = new Set(); // rows this mod adds
   let missing = 0;
   patch.rows.forEach((entry) => {
     if (entry[0] === '=') {
@@ -701,6 +702,7 @@ function applyTable(path, patch) {
       const row = {};
       patch.headers.forEach((h, i) => (row[h] = entry[1][i] == null ? '' : entry[1][i]));
       rows.push(row);
+      fresh.add(row);
     }
   });
   const deleted = new Set(patch.deleted.map((d) => rowId(d[0], d[1])));
@@ -711,7 +713,10 @@ function applyTable(path, patch) {
     table.headers.filter((h) => !patch.headers.includes(h) && !patch.droppedColumns.includes(h))
   );
   if (missing) console.warn(MOD_ID + ': ' + path + ': ' + missing + ' row(s) the mod changes are gone (removed by an earlier mod?)');
-  D2RMM.writeTsv(path, { headers, rows: actBlocks(path, key, rows, new Map(), patch) });
+  const out = actBlocks(path, key, rows, new Map(), patch);
+  uniqueNames(path, key, out, fresh);
+  numberRows(path, key, out, fresh);
+  D2RMM.writeTsv(path, { headers, rows: out });
 }
 
 // monpreset.txt: a map (.ds1) places a monster by number, the how-many-th row of the map's act, and
@@ -849,6 +854,160 @@ function remap(path, cells, row) {
   return cells;
 }
 
+// The comment column that repeats a row's number (the game does not read it; mods and people do).
+// A data mod numbers its new rows for its own table; here they land behind what the mods above
+// added, so the rows this mod adds get the number of the row they end up on. Stock rows and other
+// mods' rows are left as they are (the game's own classic-rules tables have gaps of their own).
+const NUMBER_COLS = { 'skills.txt': ['*Id', false], 'missiles.txt': ['*ID', false], 'states.txt': ['*ID', false], 'monstats.txt': ['*hcIdx', true] };
+// The game finds a state, skill, missile or monster by its row name and numbers the names it has
+// seen: a second row with a name that is already there gets no number of its own, and every row
+// behind it is then linked one row too low (Rebirth's states.txt ends in an empty filler row named
+// 'concentrate' like stock row 15; alone that harms nothing, but with rows of other mods behind it
+// every later state ran the row above its own: a shapeshift that only gave a curse's buff).
+// A row this mod adds under a name the table already has gets a name of its own.
+function uniqueNames(path, key, rows, mine) {
+  const file = path.slice(path.lastIndexOf('\\') + 1).toLowerCase();
+  if (!NUMBER_COLS[file] || !mine.size) return;
+  const low = (v) => String(v == null ? '' : v).trim().toLowerCase();
+  const names = new Set(rows.map((row) => low(row[key])));
+  const seen = new Set();
+  const renamed = [];
+  rows.forEach((row, i) => {
+    const name = low(row[key]);
+    if (name === '' || name === 'expansion') return;
+    if (seen.has(name) && mine.has(row)) {
+      let n = i;
+      let now = String(row[key]).trim() + '_' + n;
+      while (names.has(low(now))) now = String(row[key]).trim() + '_' + ++n;
+      renamed.push(row[key] + ' -> ' + now);
+      row[key] = now;
+      names.add(low(now));
+      seen.add(low(now));
+      return;
+    }
+    seen.add(name);
+  });
+  if (renamed.length) {
+    console.log(MOD_ID + ': ' + path + ': ' + renamed.length + ' row(s) this mod adds had a name the table already has (the game would link every later row one too low); renamed: ' +
+      renamed.slice(0, 4).join(', ') + (renamed.length > 4 ? ', ...' : ''));
+  }
+}
+function numberRows(path, key, rows, mine) {
+  const rule = NUMBER_COLS[path.slice(path.lastIndexOf('\\') + 1).toLowerCase()];
+  if (!rule || !mine.size) return;
+  let n = 0;
+  rows.forEach((row) => {
+    if (rule[1] && row[key] === 'Expansion') return;
+    if (mine.has(row) && rule[0] in row) row[rule[0]] = String(n);
+    n++;
+  });
+}
+// Rows this mod renames in place (a monster skill of the game's under the mod's own name):
+// RENAMES[table path] = [[old name, new name], ...]. Rows the mods above added or changed still
+// name the old one; followRenames() moves those cells to the new name once every table is patched.
+const RENAMES = {};
+// [table whose rows were renamed, [[referring table, columns], ...], the function calcs name it with]
+const NAME_REFS = [
+  ['skills.txt', [
+    ['monstats.txt', /^Skill[1-8]$/], ['missiles.txt', /^Skill$/], ['skills.txt', /^(reqskill[1-3]|sumskill[1-5])$/],
+    ['hireling.txt', /^Skill[1-6]$/], ['charstats.txt', /^(Skill \d+|StartSkill)$/], ['states.txt', /^skill$/],
+    ['pettype.txt', /^skill$/i],
+  ], 'skill'],
+  ['missiles.txt', [
+    ['skills.txt', /^(srv|clt)missile[a-d]?$/], ['missiles.txt', /^(Clt)?(Hit)?SubMissile\d$|^ExplosionMissile$/],
+    ['monstats.txt', /^Miss(A1|A2|S1|S2|S3|S4|C|SQ)$/], ['states.txt', /^missile$/],
+  ], 'miss'],
+  ['states.txt', [
+    ['skills.txt', /^(aurastate|auratargetstate|passivestate|State[1-3]|sumumod)$/],
+  ], ''],
+];
+// Tables whose calcs can name a skill or missile: skill('Name'.lvl), miss('Name'.edmn).
+const CALC_TABLES = ['skills.txt', 'missiles.txt', 'skilldesc.txt', 'monprop.txt', 'itemstatcost.txt'];
+const PROP_TABLES = ['uniqueitems.txt', 'setitems.txt', 'sets.txt', 'runes.txt', 'gems.txt', 'magicprefix.txt', 'magicsuffix.txt',
+  'automagic.txt', 'cubemain.txt', 'monprop.txt', 'qualityitems.txt'];
+function followRenames() {
+  // Nothing to follow when no mod ran before this one.
+  const mods = D2RMM.getModList();
+  if (mods.findIndex((m) => m.id === MOD_ID) <= 0) return;
+  Object.keys(RENAMES).forEach((path) => {
+    const dir = folderOf(path);
+    const name = path.slice(dir.length).toLowerCase();
+    const rule = NAME_REFS.find((r) => r[0] === name);
+    if (!rule) return;
+    let target;
+    try {
+      target = D2RMM.readTsv(path, { removeCarriageReturns: true });
+    } catch (e) {
+      return;
+    }
+    const key = target.headers[0];
+    const low = (v) => String(v == null ? '' : v).trim().toLowerCase();
+    const there = new Set(target.rows.map((row) => low(row[key])));
+    // Only names that are gone: a mod above may have added a row of its own under the old name.
+    const to = new Map();
+    RENAMES[path].forEach(([from, now]) => {
+      if (!there.has(low(from)) && there.has(low(now))) to.set(low(from), now);
+    });
+    if (!to.size) return;
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const calc = rule[2] ? new RegExp('\\b' + rule[2] + "\\('(" + [...to.keys()].map(esc).join('|') + ")'", 'gi') : null;
+    const tables = new Map(); // table -> [exact columns pattern or null, look in calcs]
+    rule[1].forEach(([file, cols]) => tables.set(file, [cols, false]));
+    if (calc) CALC_TABLES.forEach((file) => tables.set(file, [tables.has(file) ? tables.get(file)[0] : null, true]));
+    // Item property parameters that name a skill.
+    const props = name === 'skills.txt';
+    let moved = 0;
+    const files = new Set([...tables.keys()].concat(props ? PROP_TABLES : []));
+    files.forEach((file) => {
+      let table;
+      try {
+        table = D2RMM.readTsv(dir + file, { removeCarriageReturns: true });
+      } catch (e) {
+        return;
+      }
+      const [cols, calcs] = tables.get(file) || [null, false];
+      const exact = cols ? table.headers.filter((h) => cols.test(h)) : [];
+      const params = props ? colsOf(dir + file, table.headers).params : [];
+      let changed = 0;
+      table.rows.forEach((row) => {
+        exact.forEach((h) => {
+          const now = to.get(low(row[h]));
+          if (now !== undefined) {
+            row[h] = now;
+            changed++;
+          }
+        });
+        params.forEach(([param, codes]) => {
+          const now = to.get(low(row[param]));
+          if (now !== undefined && codes.some((code) => SKILL_PROPS.has(low(row[code])))) {
+            row[param] = now;
+            changed++;
+          }
+        });
+        if (calcs) {
+          table.headers.forEach((h) => {
+            const v = row[h];
+            if (typeof v !== 'string' || v.indexOf("('") < 0) return;
+            const next = v.replace(calc, (m, old) => m.slice(0, m.length - old.length - 1) + to.get(old.toLowerCase()) + "'");
+            if (next !== v) {
+              row[h] = next;
+              changed++;
+            }
+          });
+        }
+      });
+      if (changed) {
+        D2RMM.writeTsv(dir + file, table);
+        moved += changed;
+      }
+    });
+    if (moved) {
+      console.log(MOD_ID + ': ' + path + ': ' + to.size + ' row(s) this mod renames in place; ' + moved +
+        ' cell(s) of rows from mods above now name them as this mod does (' + [...to.entries()].slice(0, 3).map(([a, b]) => a + ' -> ' + b).join(', ') + (to.size > 3 ? ', ...' : '') + ')');
+    }
+  });
+}
+
 function applyTableKeep(path, patch) {
   const table = D2RMM.readTsv(path, { removeCarriageReturns: true });
   const key = table.headers[0];
@@ -943,7 +1102,9 @@ function applyTableKeep(path, patch) {
       const i = where[n];
       if (i < 0) return;
       const diff = mergeCells(path, rows[i], Object.assign({}, entry[2] || {}), entry[3], entry[1][0]);
+      const was = rows[i][key];
       Object.assign(rows[i], remap(path, diff, rows[i]));
+      if (rows[i][key] !== was && was != null && String(was).trim() !== '') (RENAMES[path] = RENAMES[path] || []).push([String(was), String(rows[i][key])]);
     } else {
       const row = {};
       patch.headers.forEach((h, i) => (row[h] = entry[1][i] == null ? '' : entry[1][i]));
@@ -955,7 +1116,10 @@ function applyTableKeep(path, patch) {
   if (byNumber) console.log(MOD_ID + ': ' + path + ': ' + byNumber + ' row(s) an earlier mod renamed found by their stock row number');
   if (added) console.log(MOD_ID + ': ' + path + ': ' + added + ' row(s) an earlier mod replaced too added as rows of their own');
   if (missing) console.warn(MOD_ID + ': ' + path + ': ' + missing + ' row(s) the mod changes are gone (removed by an earlier mod?)');
-  D2RMM.writeTsv(path, { headers, rows: actBlocks(path, key, rows, wants, patch) });
+  const out = actBlocks(path, key, rows, wants, patch);
+  uniqueNames(path, key, out, wants);
+  numberRows(path, key, out, wants);
+  D2RMM.writeTsv(path, { headers, rows: out });
 }
 
 // Tables whose rows the game matches between global\excel and global\excel\base by number: the HD
@@ -1237,6 +1401,7 @@ if (ROWS === 'keep') {
     return i < 0 ? TARGET_FIRST.length : i;
   };
   TABLES_ON.slice().sort((a, b) => rank(a) - rank(b)).forEach((path) => applyTableKeep(path, readPatch(path)));
+  followRenames();
 } else {
   TABLES_ON.forEach((path) => applyTable(path, readPatch(path)));
 }

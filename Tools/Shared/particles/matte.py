@@ -39,6 +39,18 @@ def load():
     m = mod.BiRefNet(config=mod.BiRefNetConfig(bb_pretrained=False))
     m.load_state_dict(load_file(str(DIR / "model.safetensors")))
     dev = "cuda" if torch.cuda.is_available() else "cpu"
+    if dev == "cuda":
+        # One CUDA job at a time, the game included: hold the toolkit lease (a no-op under the particle job
+        # that started us) and leave the card when the lease ends or a game starts.
+        hub = sys.modules.get("gpu_hub")
+        if hub is None:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("gpu_hub", Path(__file__).resolve().parents[2] / "Common" / "gpu_hub.py")
+            hub = importlib.util.module_from_spec(spec)
+            sys.modules["gpu_hub"] = hub
+            spec.loader.exec_module(hub)
+        hub.hold_gpu_job("BiRefNet matte")
+        hub.register_unload("BiRefNet matte", free)
     m = m.to(dev).eval()
     if dev == "cuda":
         m = m.half()

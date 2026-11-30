@@ -55,7 +55,10 @@ SAMPLER_DATA = 'CParticleNodeSamplerData_'
 PROP_TYPES = {-1: 'feature', 1: 'bool', 3: 'int', 4: 'int4', 7: 'float', 8: 'float4', 12: 'texture', 13: 'atlas', 14: 'mesh'}
 RENDERER_KINDS = [('GeometryBillboard', 'billboard'), ('GeometryRibbon', 'ribbon'), ('GeometryMesh', 'mesh'),
                   ('GeometryLight', 'light'), ('Decal', 'decal')]
-SCRIPT_ROLES = ['spawn', 'update', 'update (second copy)']
+# A script's kind is its own f1 (absent = 0), not its place in the layer's script list (2026-11-29;
+# the order differs in about half of all layers).
+SCRIPT_KINDS = {0: 'spawn', 1: 'kind 1', 2: 'kind 2', 3: 'extra stage', 4: 'update', 5: 'update (second compile)'}
+UPDATE_PAIR = (4, 5)    # always present together; usually identical code and constants
 
 
 class EditError(Exception):
@@ -83,6 +86,7 @@ class Effect:
         layer_objs = [o for o in objs if o.cls_name == 'CLayerCompileCache']
         bounds = [o.number for o in layer_objs] + [hi]
         number_to_index = {o.number: i for i, o in enumerate(layer_objs)}
+        parents = self._parents()
         out = []
         for i, lay in enumerate(layer_objs):
             inside = [o for o in objs if bounds[i] < o.number < bounds[i + 1]]
@@ -93,14 +97,40 @@ class Effect:
                     if nxt is not None and nxt.cls_name.startswith(SAMPLER_DATA):
                         samplers.append((o.string(0) or '', nxt))
             scripts = [b.obj(n) for n in (lay.ints(9) or [])]
+            mine = [number_to_index[p] for p in parents.get(lay.number, []) if p in number_to_index]
             out.append({
                 'index': i, 'name': lay.string(20) or '', 'object': lay,
-                'parent': number_to_index.get(lay.int(17, 0)),
+                'parent': mine[0] if mine else None, 'parents': mine,
                 'renderers': [o for o in inside if o.cls_name == 'CLayerCompileCacheRenderer'],
                 'scripts': [o for o in scripts if o is not None and o.cls_name == 'CCompilerBlobCache'],
                 'samplers': samplers,
             })
         self._layers = out
+        return out
+
+    def _parents(self):
+        """{layer object: [layer objects whose events spawn it]} from the PC graph: a layer slot's
+        f0 is its layer, f1 the event slots that spawn it; an event slot's f1 is the layer slot
+        that emits it (-1 for slot 0, the effect start). Checked on all 8,820 graphs of the game."""
+        graph = self.baked.platforms().get('PC')
+        if graph is None or graph.fields is None:
+            return {}
+        b = self.baked
+        layer_slots = [b.obj(n) for n in (graph.ints(3) or [])]
+        event_slots = [b.obj(n) for n in (graph.ints(4) or [])]
+        out = {}
+        for slot in layer_slots:
+            if slot is None or slot.fields is None:
+                continue
+            for e in slot.ints(1) or []:
+                if not 0 < e < len(event_slots) or event_slots[e] is None:
+                    continue
+                emitter = event_slots[e].int(1, 0)
+                if 0 <= emitter < len(layer_slots) and layer_slots[emitter] is not None:
+                    parent = layer_slots[emitter].int(0, 0)
+                    targets = out.setdefault(slot.int(0, 0), [])
+                    if parent not in targets:
+                        targets.append(parent)
         return out
 
     def layer(self, ref):
@@ -176,7 +206,8 @@ class Effect:
                     if PopcornVm.TYPE_WIDTH.get(t, 1) == 1 and len(set(lanes)) > 1:
                         t = t[0] + '4'      # used one part at a time, but the lanes differ: show the vector
                     consts.append({'index': ci, 'type': t, 'value': [_clean(x) for x in PopcornVm.constant_value(c, t)]})
-                entry = {'index': si, 'object': s.number, 'role': SCRIPT_ROLES[si] if si < len(SCRIPT_ROLES) else 'script %d' % si,
+                kind = s.int(1, 0)
+                entry = {'index': si, 'object': s.number, 'kind': kind, 'role': SCRIPT_KINDS.get(kind, 'kind %d' % kind),
                          'instructions': len(ins), 'functions': s.functions(), 'constants': consts}
                 if scripts:
                     entry['listing'] = s.disassemble()
@@ -189,7 +220,8 @@ class Effect:
                     entry['values'] = [_clean(x) for x in (o.floats(18) or [])]
                     entry['tangents'] = [_clean(x) for x in (o.floats(19) or [])]
                 samplers.append(entry)
-            layers.append({'index': lay['index'], 'name': lay['name'], 'parent': lay['parent'], 'object': lay['object'].number,
+            layers.append({'index': lay['index'], 'name': lay['name'], 'parent': lay['parent'], 'parents': lay['parents'],
+                           'object': lay['object'].number,
                            'renderers': renderers, 'scripts': script_list, 'samplers': samplers})
         attrs = []
         for a in self.attributes():
@@ -278,11 +310,16 @@ class Effect:
         if not 0 <= si < len(lay['scripts']):
             raise EditError('layer "%s" has %d script(s)' % (lay['name'], len(lay['scripts'])))
         targets = [lay['scripts'][si]]
-        # the second update script is a copy of the first: keep them alike
-        if edit.get('both', True) and si in (1, 2) and len(lay['scripts']) == 3:
-            a, b = lay['scripts'][1], lay['scripts'][2]
-            if a.program()['code'] == b.program()['code'] and a.program()['constants'] == b.program()['constants']:
-                targets = [a, b]
+        # The update (kind 4) and its second compile (kind 5) come as a pair and are usually the
+        # same program: keep them alike. Found by kind, not by place in the list.
+        kind = targets[0].int(1, 0)
+        if edit.get('both', True) and kind in UPDATE_PAIR:
+            other = UPDATE_PAIR[1 - UPDATE_PAIR.index(kind)]
+            partner = next((s for s in lay['scripts'] if s.int(1, 0) == other), None)
+            a = targets[0]
+            if partner is not None and a.program()['code'] == partner.program()['code'] \
+                    and a.program()['constants'] == partner.program()['constants']:
+                targets = [a, partner]
         for s in targets:
             prog = s.program()
             ci = int(edit['index'])
@@ -296,8 +333,9 @@ class Effect:
             if len(value) == 1:
                 lanes = [conv(value[0])] * 8
             elif len(value) <= 4:
-                for i, v in enumerate(value):       # a vector sits in lanes 0-3 and again in 4-7
-                    lanes[i] = lanes[i + 4] = conv(v)
+                # The compiler repeats a vector's numbers over the eight lanes (x y z x y z x y for
+                # a float3), as 99.8% of the game's vector constants are; f4 fills lanes 0-3 and 4-7.
+                lanes = [conv(value[i % len(value)]) for i in range(8)]
             elif len(value) == 8:
                 lanes = [conv(v) for v in value]
             else:

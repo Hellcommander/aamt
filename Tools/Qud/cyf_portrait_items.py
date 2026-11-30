@@ -295,12 +295,17 @@ REGION = {"body": "torso", "head": "head", "face": "face", "back": "back", "hand
 
 
 def flatten_portrait(pdir: Path) -> tuple:
-    """(RGBA canvas of every non-item layer whose Follow has no '!' term, xml root)."""
+    """(RGBA canvas of every non-item layer whose Follow has no '!' term, xml root).
+
+    Effect layers (fx/) and mutation looks (mut/) stay out: halos, flames and stars on the flat base made
+    Kontext add nothing at all (Praaw 0/14, 2026-11-27)."""
     root = ET.parse(pdir / "portrait.xml").getroot()
     w, h = int(root.get("Width")), int(root.get("Height"))
     canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     for e in root:
         if e.tag != "layer" or "!" in (e.get("Follow") or ""):
+            continue
+        if (e.get("File") or "").replace("\\", "/").startswith(("fx/", "mut/")):
             continue
         im = Image.open(pdir / e.get("File")).convert("RGBA")
         canvas.alpha_composite(im, (int(e.get("X", 0)), int(e.get("Y", 0))))

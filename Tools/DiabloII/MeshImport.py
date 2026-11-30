@@ -589,10 +589,24 @@ def own_skeleton_file(data, mesh):
     """A stock .skeleton file as the container for the file's own rig; returns bytes."""
     source = Granny.read(data)
     tree = source.root()
-    order = set_skeleton(tree['Skeletons'][0]['Bones'], mesh)
-    for holder in [tree['Skeletons'][0]] + list(tree.get('Models') or []):
-        holder['Name'] = order[0]
+    set_skeleton(tree['Skeletons'][0]['Bones'], mesh)
+    # The model and skeleton keep the template's name ("root" in every stock .skeleton): the game
+    # plays a clip through the animation's track group of that name (combined.animations has
+    # "root" and "group_torso"). Named after the first bone (bone_0, stone_root) no track group
+    # matched, no play control was made and the game asserted "control"
+    # (animation_controller.cpp:643) when the unit appeared (2026-11-26).
     return Granny.Writer(source.tag, tuple(source.extra_tags)).build(source.describe(source.root_type), tree)
+
+
+def root_named_skeleton(data, name='root'):
+    """An own-rig .skeleton file written before 2026-11-26, with its model and skeleton renamed to
+    `name` (the clips' track group); bones untouched. Returns (bytes, old name)."""
+    source = Granny.read(data)
+    tree = source.root()
+    old = tree['Skeletons'][0]['Name']
+    for holder in [tree['Skeletons'][0]] + list(tree.get('Models') or []):
+        holder['Name'] = name
+    return Granny.Writer(source.tag, tuple(source.extra_tags)).build(source.describe(source.root_type), tree), old
 
 
 def own_clips(mesh, template, skeleton_source, fps=30.0):
@@ -684,8 +698,10 @@ def replace_geometry(data, mesh, skin_options=None, textures=None, own_skeleton=
         import copy
         for bones in skeletons:
             order = set_skeleton(bones, mesh)
+        # Model and skeleton are called "root", as the .skeleton file's (see own_skeleton_file): the
+        # clips' track group has that name. Only the bones are the file's own.
         for holder in list(tree.get('Skeletons') or []) + list(tree.get('Models') or []) + [m['Skeleton'] for m in tree.get('Models') or []]:
-            holder['Name'] = order[0]
+            holder['Name'] = 'root'
         for place, level in zip(places, levels):
             bindings = place['BoneBindings']
             first = copy.deepcopy(bindings[0])
@@ -791,13 +807,16 @@ def donor_textures(tree):
 def normal_to_game(picture, green='up'):
     """A tangent-space normal map as modelling programs write it (x in red, y in green, z in
     blue) -> the game's layout: x in alpha, y in green, red full, blue empty (z is worked out
-    from x and y). The game's green runs down the picture (its bitangent is dP/dv with v down),
-    so a map with green up (glTF, Blender, OpenGL; the default) is flipped; "down" is DirectX."""
+    from x and y). The game's green points up the picture (its shader's green axis is the
+    opposite of dP/dv, v running down; stock maps, shader and an in-game test agree, see the
+    README), so a map with green up (glTF, Blender, OpenGL; the default) is kept as it is and
+    a "down" (DirectX) map is flipped. Before 2026-11-26 this was the other way round: bodies
+    built before then carry upside-down relief until their textures are made again."""
     from PIL import Image
     rgb = np.asarray(picture.convert('RGB'), dtype=np.uint8)
     out = np.zeros(rgb.shape[:2] + (4,), dtype=np.uint8)
     out[..., 0] = 255
-    out[..., 1] = 255 - rgb[..., 1] if green == 'up' else rgb[..., 1]
+    out[..., 1] = 255 - rgb[..., 1] if green == 'down' else rgb[..., 1]
     out[..., 3] = rgb[..., 0]
     return Image.fromarray(out, 'RGBA')
 

@@ -41,6 +41,21 @@ GPU job lease (one CUDA job at a time):
     no GPU request, so a long-lived GUI tool doesn't block batches forever;
     0 holds it until exit. release_gpu_job() frees it explicitly.
   - `python gpu_hub.py --status` shows both holders.
+  - A process whose parent chain reaches the lease holder counts as holding it
+    too, even when its environment did not carry AAMT_GPU_JOB_OWNER (venv
+    workers started with their own env).
+
+The game is a GPU job too (2026-11-26: D2R started by a bot test while an SD job held the lease,
+hard reset 45 s later). So:
+  - Game launches take the lease: `python gpu_hub.py --hold-for-game --ready-file F` takes it
+    (gate as below), writes F, keeps it while D2R.exe / D2RLoader.exe run and gives it back once
+    they are closed. Tools\\DiabloII\\Invoke-D2RBotTest.ps1 does this before every launch and does
+    not start the game when the lease or a clear card is not had in time. It also refuses while
+    Ollama has a model loaded (unloading it would only make the translation reload it mid-game).
+  - A job that holds the lease when a game starts anyway (the user launched it) stops its model
+    servers at once, unloads its in-process models between requests, and every new request or
+    server start waits until the game is closed and the card is clear again
+    (AAMT_GPU_GAME_WATCH=0 turns this off).
 
 Set AAMT_GPU_HUB_DISABLE=1 to bypass locking entirely (debugging).
 """
@@ -118,6 +133,56 @@ def _pid_alive(pid: int) -> bool:
         return False
     except PermissionError:
         return True
+
+
+def _process_table() -> Dict[int, tuple]:
+    """{pid: (parent pid, lower-case exe name)} for every process (Windows Toolhelp snapshot; no
+    subprocess). Empty off Windows or when the snapshot fails."""
+    if os.name != "nt":
+        return {}
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                    ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    snap = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        return {}
+    table: Dict[int, tuple] = {}
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        ok = kernel32.Process32FirstW(snap, ctypes.byref(entry))
+        while ok:
+            table[int(entry.th32ProcessID)] = (int(entry.th32ParentProcessID), entry.szExeFile.lower())
+            ok = kernel32.Process32NextW(snap, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snap)
+    return table
+
+
+def _ancestors(pid: int, table: Optional[Dict[int, tuple]] = None) -> list:
+    """Parent chain of `pid` (nearest first), from the process table."""
+    table = _process_table() if table is None else table
+    chain, seen = [], {pid}
+    while True:
+        parent = table.get(pid, (0, ""))[0]
+        if not parent or parent in seen or parent not in table:
+            return chain
+        chain.append(parent)
+        seen.add(parent)
+        pid = parent
 
 
 def _read_lock_raw(path: Path = LOCK_FILE) -> Optional[bytes]:
@@ -428,7 +493,7 @@ def register_server(name: str, port: int, shutdown: str = "/shutdown") -> None:
     and evicted by the next job if this process died first)."""
     if os.environ.get("AAMT_GPU_HUB_DISABLE") == "1":
         return
-    owner = os.environ.get(JOB_OWNER_ENV) or str(os.getpid())
+    owner = os.environ.get(JOB_OWNER_ENV) or str(_lease_owner_pid())
     try:
         SERVERS_DIR.mkdir(parents=True, exist_ok=True)
         (SERVERS_DIR / f"{int(port)}.json").write_text(json.dumps(
@@ -512,17 +577,21 @@ def _evict_foreign_servers(me: int) -> None:
             _forget_server(int(s["port"]))
 
 
-def _stop_own_servers(me: int) -> None:
-    if os.environ.get("AAMT_GPU_KEEP_SERVERS") == "1":
+def _stop_own_servers(me: int, why: str = "job finished", force: bool = False) -> None:
+    """force: the game started - stop them even with AAMT_GPU_KEEP_SERVERS=1."""
+    if os.environ.get("AAMT_GPU_KEEP_SERVERS") == "1" and not force:
         return
     for s in _known_servers():
         if int(s.get("owner") or 0) == me:
-            _stop_server(s, "job finished")
+            _stop_server(s, why)
 
 
 def _running_blockers() -> list:
     if not BLOCK_PROCESSES:
         return []
+    table = _process_table()
+    if table:
+        return sorted({name for _, name in table.values() if name in BLOCK_PROCESSES})
     found = []
     for line in _run(["tasklist", "/FO", "CSV", "/NH"]).splitlines():
         name = line.split(",", 1)[0].strip('"').lower()
@@ -533,13 +602,16 @@ def _running_blockers() -> list:
 
 def _foreign_cuda_processes() -> list:
     """Other python / ollama processes holding a CUDA context (WDDM reports no per-process VRAM,
-    but it does list the processes)."""
+    but it does list the processes). This job's own family does not count: our parent chain (the
+    lease holder when we are its worker) and our own children (workers and servers we started)."""
     import shutil
 
     exe = shutil.which("nvidia-smi")
     if not exe:
         return []
-    mine = {os.getpid(), os.getppid()}
+    table = _process_table()
+    me = os.getpid()
+    mine = {me, os.getppid(), *_ancestors(me, table)}
     out = []
     for line in _run([exe, "--query-compute-apps=pid,process_name", "--format=csv,noheader"]).splitlines():
         pid_s, _, path = line.partition(",")
@@ -548,7 +620,9 @@ def _foreign_cuda_processes() -> list:
         except ValueError:
             continue
         name = Path(path.strip()).name.lower()
-        if pid not in mine and name in FOREIGN_CUDA_NAMES:
+        if pid in mine or (table and me in _ancestors(pid, table)):
+            continue
+        if name in FOREIGN_CUDA_NAMES:
             out.append(f"{pid} {path.strip()}")
     return out
 
@@ -658,7 +732,187 @@ def _inherited_job() -> bool:
     if holder.get("pid") == os.getpid():
         return True  # held by another copy of this module in our own process (Shared shim)
     owner = os.environ.get(JOB_OWNER_ENV)
-    return bool(owner) and str(holder.get("pid")) == owner and _pid_alive(int(owner))
+    holder_pid = int(holder.get("pid") or 0)
+    if owner and str(holder_pid) == owner and _pid_alive(holder_pid):
+        return True
+    # A worker started without our environment (own venv env) still runs under the holder.
+    return holder_pid in _ancestors(os.getpid()) and _pid_alive(holder_pid)
+
+
+def _lease_owner_pid() -> int:
+    """The pid that holds the lease this process works under (its own when it holds none)."""
+    if not _job_held:
+        holder = _parse_holder(_read_lock_raw(JOB_LOCK_FILE))
+        if holder is not None and _inherited_job():
+            return int(holder.get("pid") or 0) or os.getpid()
+    return os.getpid()
+
+
+# --------------------------------------------------------------------------- the game
+# The game is a CUDA job like any other (see the module docstring). A job holding the lease when
+# a game starts drops what it has on the card and waits; game launches hold the lease themselves.
+GAME_WATCH_SEC = 5.0
+_game_lease = False                     # this process holds the lease FOR a game (hold_for_game)
+_watch_thread: Optional[threading.Thread] = None
+
+
+def running_games() -> list:
+    """Names of running game processes (AAMT_GPU_BLOCK_PROCESSES, default D2R.exe,D2RLoader.exe)."""
+    return _running_blockers()
+
+
+def _game_watch_off() -> bool:
+    return _game_lease or os.environ.get("AAMT_GPU_GAME_WATCH") == "0"
+
+
+def _drop_for_game(games: list, in_flight: int) -> None:
+    """The game is up: get this job off the card. Servers go at once (a request in flight against
+    them fails, which beats a driver reset); in-process models only between requests."""
+    _log(f"GAME RUNNING ({', '.join(games)}) while this job holds the GPU lease: stopping its servers"
+         + ("" if in_flight else " and unloading its models")
+         + ("; the request in flight may fail" if in_flight else "")
+         + "; new GPU work waits until the game is closed")
+    if not in_flight:
+        _run_unload_hooks()
+    try:
+        _stop_own_servers(_lease_owner_pid(), "the game started", force=True)
+    except Exception as exc:  # noqa: BLE001
+        _log(f"stopping own servers for the game failed: {exc}")
+
+
+def _game_watch_loop() -> None:
+    global _watch_thread
+    dropped = False
+    while True:
+        time.sleep(GAME_WATCH_SEC)
+        with _job_mutex:
+            if not _job_held or _game_watch_off():
+                _watch_thread = None
+                return
+        games = running_games()
+        if not games:
+            dropped = False
+            continue
+        if dropped:
+            continue
+        with _job_mutex:  # requests wait while we drop (acquire_gpu needs the mutex to start one)
+            _drop_for_game(games, _job_active)
+        dropped = True
+
+
+def _start_game_watch() -> None:
+    global _watch_thread
+    with _job_mutex:
+        if _game_watch_off() or (_watch_thread is not None and _watch_thread.is_alive()):
+            return
+        _watch_thread = threading.Thread(target=_game_watch_loop, name="gpu_hub-game-watch", daemon=True)
+        _watch_thread.start()
+
+
+def _wait_for_game(label: str, timeout: Optional[float], start: float) -> None:
+    """Before a request or a server start under a lease we already hold: no GPU work while a game
+    runs. Waits until the game is closed and the card is clear again (two polls)."""
+    if _game_watch_off():
+        return
+    games = running_games()
+    if not games:
+        return
+    with _job_mutex:
+        _drop_for_game(games, max(0, _job_active - 1))  # the caller's own request is counted already
+    clear_polls, last_log = 0, time.monotonic() - start
+    while True:
+        clear, reasons = gpu_clear()
+        clear_polls = clear_polls + 1 if clear else 0
+        if clear_polls >= 2:
+            break
+        waited = time.monotonic() - start
+        if not clear:
+            if timeout is not None and waited >= timeout:
+                raise TimeoutError(f"'{label}' waited {waited:.0f}s for the game to close: " + " | ".join(reasons))
+            if waited - last_log >= WAIT_LOG_INTERVAL:
+                last_log = waited
+                _log(f"'{label}' waits for the game to close / the card to clear: " + " | ".join(reasons))
+        time.sleep(GATE_POLL_SEC)
+    _log(f"game closed and card clear again; '{label}' goes on")
+    check_gpu(label, fresh=True)
+
+
+def _ollama_models() -> list:
+    """Models Ollama has loaded right now ([] when it is not running)."""
+    import urllib.request
+
+    ollama = (os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434").rstrip("/")
+    try:
+        port = int(ollama.rsplit(":", 1)[1])
+    except (IndexError, ValueError):
+        port = 11434
+    if not _port_listening(port):
+        return []
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/api/ps", timeout=5) as r:
+            return [m.get("name") or m.get("model") or "?" for m in json.loads(r.read()).get("models", [])]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def hold_for_game(label: str, timeout: Optional[float] = 120, start_timeout: float = 300,
+                  max_sec: float = 6 * 3600, ready_file: Optional[str] = None,
+                  stop_file: Optional[str] = None) -> int:
+    """Take the lease for a game launch and keep it while the game runs.
+
+    Exit codes: 0 done (game closed / stop file / never started), 2 lease or clear card not had in
+    `timeout` s, 3 GPU lost, 4 Ollama has a model loaded, 5 a game is running already.
+    `ready_file` is written once the lease is held and the card is clear: start the game then."""
+    global _game_lease
+    if os.environ.get("AAMT_GPU_HUB_DISABLE") == "1":
+        _log("AAMT_GPU_HUB_DISABLE=1: no lease for the game")
+    else:
+        games = running_games()
+        if games:
+            _log(f"a game is running already ({', '.join(games)}): close it first")
+            return 5
+        models = _ollama_models()
+        if models:
+            _log(f"Ollama has {', '.join(models)} loaded (a translation running?). Stop or unload it before "
+                 f"the game: unloading it here would only make it load again while the game runs")
+            return 4
+        _game_lease = True
+        try:
+            hold_gpu_job(label, timeout=timeout)
+        except GpuLostError as exc:
+            _log(str(exc))
+            return 3
+        except TimeoutError as exc:
+            _log(f"not starting the game: {exc}")
+            return 2
+    if ready_file:
+        Path(ready_file).write_text(json.dumps({"pid": os.getpid(), "label": label}), encoding="utf-8")
+    print("HELD", flush=True)
+    begin = time.monotonic()
+    seen, gone_polls, warned = False, 0, set()
+    while time.monotonic() - begin < max_sec:
+        if stop_file and Path(stop_file).exists():
+            _log("stop file found")
+            break
+        if running_games():
+            seen, gone_polls = True, 0
+            for proc in _foreign_cuda_processes():  # nothing to stop it with; say so loudly
+                if proc not in warned:
+                    warned.add(proc)
+                    _log(f"WARNING: a CUDA process started while the game runs: {proc}")
+        elif seen:
+            gone_polls += 1
+            if gone_polls >= 2:
+                _log("game closed")
+                break
+        elif time.monotonic() - begin > start_timeout:
+            _log(f"no game started within {start_timeout:.0f}s")
+            break
+        time.sleep(2)
+    release_gpu_job()
+    print("RELEASED", flush=True)
+    return 0
 
 
 def _ensure_job(label: str, timeout: Optional[float], poll: float, start: float) -> None:
@@ -679,6 +933,7 @@ def _ensure_job(label: str, timeout: Optional[float], poll: float, start: float)
         _job_held = True
         os.environ[JOB_OWNER_ENV] = str(os.getpid())
         _log(f"GPU job lease taken by pid {os.getpid()} ({label})")
+    _start_game_watch()
 
 
 def hold_gpu_job(label: str, timeout: Optional[float] = None, poll: float = DEFAULT_POLL) -> None:
@@ -690,8 +945,36 @@ def hold_gpu_job(label: str, timeout: Optional[float] = None, poll: float = DEFA
     check_gpu(label)
     with _job_mutex:
         _job_active += 1
+    start = time.monotonic()
     try:
-        _ensure_job(label, timeout, poll, time.monotonic())
+        _ensure_job(label, timeout, poll, start)
+        _wait_for_game(label, timeout, start)
+    finally:
+        _job_request_done()
+
+
+@contextmanager
+def gpu_job(label: str, timeout: Optional[float] = None, poll: float = DEFAULT_POLL):
+    """Hold the job lease for a whole worker run that puts a model on the card by itself (TripoSR,
+    Wan, track fits, SDXL scripts). No request lock: the job that started the worker may hold that
+    around it, and the lease passes down to workers anyway. Counts as a request in flight while
+    inside, so the idle timer cannot give the lease away mid-run."""
+    if os.environ.get("AAMT_GPU_HUB_DISABLE") == "1":
+        yield
+        return
+    global _job_active
+    check_gpu(label)
+    with _job_mutex:
+        _job_active += 1
+    start = time.monotonic()
+    try:
+        _ensure_job(label, timeout, poll, start)
+        _wait_for_game(label, timeout, start)
+    except BaseException:
+        _job_request_done()
+        raise
+    try:
+        yield
     finally:
         _job_request_done()
 
@@ -779,6 +1062,7 @@ def acquire_gpu(
         _job_active += 1
     try:
         _ensure_job(label, timeout, poll, start)
+        _wait_for_game(label, timeout, start)
         _wait_acquire(LOCK_FILE, label, "GPU", timeout, poll, start)
     except BaseException:
         _job_request_done()
@@ -826,7 +1110,20 @@ if __name__ == "__main__":
                         help="after --hold, stay alive SEC more seconds (lease kept, request lock free)")
     parser.add_argument("--label", default="gpu_hub-cli")
     parser.add_argument("--timeout", type=float, default=None)
+    parser.add_argument("--hold-for-game", action="store_true",
+                        help="take the lease for a game launch, keep it while D2R runs (exit codes: hold_for_game)")
+    parser.add_argument("--ready-file", help="--hold-for-game: written once the lease is held and the card is clear")
+    parser.add_argument("--stop-file", help="--hold-for-game: give the lease back when this file appears")
+    parser.add_argument("--start-timeout", type=float, default=300,
+                        help="--hold-for-game: give the lease back if no game starts within SEC")
+    parser.add_argument("--max", type=float, default=6 * 3600, metavar="SEC",
+                        help="--hold-for-game: give the lease back after SEC at most")
     args = parser.parse_args()
+
+    if args.hold_for_game:
+        sys.exit(hold_for_game(args.label, timeout=120 if args.timeout is None else args.timeout,
+                               start_timeout=args.start_timeout, max_sec=args.max,
+                               ready_file=args.ready_file, stop_file=args.stop_file))
 
     if args.check:
         ok, detail = gpu_present(fresh=True)

@@ -28,7 +28,9 @@ manifest). Rules (tuples, as the mods wrote them, or these helpers):
         is matched in lower case; "*" fits any texture but the defaults (White, Black,
         Default_AlphaMap), which only their own full name fits. art: a drawn texture's name
         (put at texture_path) or a full data/... path.
-    mesh(layer index, model)          the mesh a mesh layer draws (model: path or {"model": ...})
+    mesh(layer index, model, stem=None)
+        the mesh a mesh layer draws (model: path or {"model": ...}); with `stem`, only the
+        renderers whose current mesh file name contains it
     tint(colour now, colour new, layers=None)
         every f3 / f4 script constant whose first three numbers are within 0.02 of `now`
         (its fourth number is kept)
@@ -67,8 +69,10 @@ def tex(prop, stem, art, layers=None):
     return ('tex', prop, stem, art, layers)
 
 
-def mesh(layer, model):
-    return ('mesh', layer, model)
+def mesh(layer, model, stem=None):
+    """`stem` (optional): only the renderers whose current mesh file name contains it (a layer can
+    draw several meshes, as the tornado body's front, back and base)."""
+    return ('mesh', layer, model, stem)
 
 
 def tint(old, new, layers=None):
@@ -192,6 +196,8 @@ class Builder:
                     if p['name'] == 'General.Mesh':
                         for i, rule in enumerate(rules):
                             if rule[0] == 'mesh' and rule[1] == li:
+                                if len(rule) > 3 and rule[3] and rule[3].lower() not in _stem(str(p['value'])):
+                                    continue
                                 model = rule[2]['model'] if isinstance(rule[2], dict) else rule[2]
                                 edits.append(edit(model))
                                 hit.add(i)

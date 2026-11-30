@@ -450,6 +450,277 @@
     "fadeOut": 0.4,
     "refire": 0
    }
+  },
+  {
+   "name": "Fireball",
+   "anchor": "focus",
+   "emitter": {
+    "shape": "disc",
+    "radius": 0.008
+   },
+   "mode": "burst",
+   "count": 80,
+   "life": [
+    0.35,
+    0.8
+   ],
+   "stagger": 0.05,
+   "direction": "radial",
+   "spread": 360,
+   "speed": [
+    0.02,
+    0.09
+   ],
+   "gravity": -0.03,
+   "drag": 2.6,
+   "wobble": 0.002,
+   "shape": "dot",
+   "size": [
+    0.006,
+    0.012
+   ],
+   "endSize": 1.9,
+   "colors": [
+    "#fff2a0",
+    "#b02a08"
+   ],
+   "glow": 1.6,
+   "blend": "add",
+   "fadeIn": 0.02,
+   "fadeOut": 0.55,
+   "flicker": 0.3,
+   "preset": {
+    "seconds": 1.0,
+    "amount": 1.2,
+    "fadeIn": 0.0,
+    "fadeOut": 0.35,
+    "refire": 0
+   },
+   "quadShader": "custom/pc_fx/Fireball.shader",
+   "quadReach": [
+    0.012,
+    0.0,
+    0.0,
+    0.066
+   ]
+  },
+  {
+   "name": "BlastSparks",
+   "anchor": "focus",
+   "emitter": {
+    "shape": "point"
+   },
+   "mode": "burst",
+   "count": 60,
+   "life": [
+    0.4,
+    0.9
+   ],
+   "stagger": 0.03,
+   "direction": "radial",
+   "spread": 360,
+   "speed": [
+    0.1,
+    0.24
+   ],
+   "gravity": 0.14,
+   "drag": 2.4,
+   "shape": "streak",
+   "stretch": 3.0,
+   "size": [
+    0.0016,
+    0.003
+   ],
+   "endSize": 0.5,
+   "colors": [
+    "#ffffff",
+    "#ff8a20"
+   ],
+   "glow": 1.6,
+   "blend": "add",
+   "fadeIn": 0.02,
+   "fadeOut": 0.4,
+   "flicker": 0.4,
+   "preset": {
+    "seconds": 1.1,
+    "amount": 1.2,
+    "fadeIn": 0.0,
+    "fadeOut": 0.3,
+    "refire": 0
+   }
+  },
+  {
+   "name": "BlastSmoke",
+   "anchor": "focus",
+   "emitter": {
+    "shape": "disc",
+    "radius": 0.015
+   },
+   "mode": "burst",
+   "count": 26,
+   "life": [
+    0.9,
+    1.6
+   ],
+   "stagger": 0.25,
+   "direction": 90,
+   "spread": 160,
+   "speed": [
+    0.008,
+    0.03
+   ],
+   "gravity": -0.025,
+   "drag": 1.2,
+   "wobble": 0.004,
+   "shape": "dot",
+   "size": [
+    0.008,
+    0.014
+   ],
+   "endSize": 2.2,
+   "colors": [
+    "#5a5048",
+    "#1a1614"
+   ],
+   "glow": 0.6,
+   "blend": "alpha",
+   "fadeIn": 0.2,
+   "fadeOut": 0.6,
+   "preset": {
+    "seconds": 1.8,
+    "amount": 0.9,
+    "fadeIn": 0.0,
+    "fadeOut": 0.5,
+    "refire": 0
+   }
+  },
+  {
+   "name": "BlastRing",
+   "anchor": "focus",
+   "emitter": {
+    "shape": "point"
+   },
+   "mode": "burst",
+   "count": 3,
+   "life": [
+    0.35,
+    0.55
+   ],
+   "stagger": 0.12,
+   "direction": "radial",
+   "spread": 360,
+   "speed": [
+    0.0005,
+    0.001
+   ],
+   "shape": "ring",
+   "size": [
+    0.01,
+    0.014
+   ],
+   "endSize": 6.0,
+   "colors": [
+    "#fff6c0",
+    "#ff6a10"
+   ],
+   "glow": 1.2,
+   "blend": "add",
+   "fadeIn": 0.02,
+   "fadeOut": 0.6,
+   "distort": 0.003,
+   "preset": {
+    "seconds": 0.7,
+    "amount": 1.0,
+    "fadeIn": 0.0,
+    "fadeOut": 0.25,
+    "refire": 0
+   }
+  },
+  {
+   "name": "ReactionSimmer",
+   "anchor": "focus",
+   "emitter": {
+    "shape": "ring",
+    "radius": 0.016
+   },
+   "mode": "continuous",
+   "count": 14,
+   "life": [
+    0.7,
+    1.3
+   ],
+   "direction": 90,
+   "spread": 40,
+   "speed": [
+    0.006,
+    0.016
+   ],
+   "gravity": -0.01,
+   "drag": 0.5,
+   "swirl": 2.0,
+   "wobble": 0.003,
+   "shape": "dot",
+   "size": [
+    0.0018,
+    0.0034
+   ],
+   "endSize": 0.6,
+   "colors": [
+    "#ffd070",
+    "#a03010"
+   ],
+   "glow": 1.1,
+   "blend": "add",
+   "fadeIn": 0.2,
+   "fadeOut": 0.4,
+   "flicker": 0.3,
+   "preset": {
+    "seconds": 2.0,
+    "amount": 1.0,
+    "fadeIn": 0.25,
+    "fadeOut": 0.6
+   }
+  },
+  {
+   "name": "ReactionFlare",
+   "anchor": "focus",
+   "emitter": {
+    "shape": "point"
+   },
+   "mode": "burst",
+   "count": 4,
+   "life": [
+    0.4,
+    0.7
+   ],
+   "stagger": 0.3,
+   "direction": "radial",
+   "spread": 360,
+   "speed": [
+    0.0005,
+    0.001
+   ],
+   "shape": "ring",
+   "size": [
+    0.006,
+    0.009
+   ],
+   "endSize": 4.0,
+   "colors": [
+    "#ffe9a0",
+    "#c04a10"
+   ],
+   "glow": 1.3,
+   "blend": "add",
+   "fadeIn": 0.03,
+   "fadeOut": 0.6,
+   "preset": {
+    "seconds": 0.9,
+    "amount": 1.0,
+    "fadeIn": 0.0,
+    "fadeOut": 0.3,
+    "refire": 0
+   }
   }
  ]
 }

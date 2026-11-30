@@ -19,7 +19,13 @@ public static class ReportWriter
         sb.AppendLine($"- Files scanned: {report.FilesScanned}");
         sb.AppendLine($"- Files with auto-fixes and/or remaining hits: {report.FileResults.Count}");
         sb.AppendLine($"- Total auto-fix rewrites: **{report.TotalAutoFixes}**");
-        sb.AppendLine($"- Total remaining obsolete-pattern hits needing review: **{report.TotalRemainingHits}**");
+        sb.AppendLine($"- Total remaining obsolete-pattern hits needing review: **{report.TotalOpenHits}**");
+        if (report.TotalAdvisoryHits > 0)
+            sb.AppendLine($"- Advisory override notes (PreferXML / PreferHarmonyPatch; listed, not counted above): {report.TotalAdvisoryHits}");
+        if (report.TotalUnconfirmedHits > 0)
+            sb.AppendLine($"- Pattern matches the compiler did not flag (listed, not counted above): {report.TotalUnconfirmedHits}");
+        if (report.Cs0618After is int cs0618After)
+            sb.AppendLine($"- CS0618 warnings after the apply (compiled again): **{cs0618After}** ({report.Cs0618Before} before)");
         sb.AppendLine();
         sb.AppendLine("> Advice never says to add `[Obsolete]`. PreferXML → PreferHarmonyPatch → C# override only when there is no other option. In-place API body fixes are separate.");
         sb.AppendLine();
@@ -48,7 +54,10 @@ public static class ReportWriter
                 {
                     var code = h.Text.Replace("|", "\\|").Replace("`", "\\`");
                     if (code.Length > 160) code = code[..157] + "...";
-                    sb.AppendLine($"- **L{h.Line}** `{h.Member}` — {h.Message}");
+                    var kind = h.IsAdvisory ? " *(advisory note, not an obsolete call)*"
+                        : h.Unconfirmed ? " *(pattern match; the compiler did not flag this line)*"
+                        : "";
+                    sb.AppendLine($"- **L{h.Line}** `{h.Member}`{kind} — {h.Message}");
                     sb.AppendLine($"  - Code: `{code}`");
                     if (!string.IsNullOrWhiteSpace(h.Advice))
                     {
@@ -78,7 +87,9 @@ public static class ReportWriter
         sb.AppendLine("files_scanned=" + report.FilesScanned
             + " files_flagged=" + report.FileResults.Count
             + " auto_fixes=" + report.TotalAutoFixes
-            + " remaining=" + report.TotalRemainingHits);
+            + " remaining=" + report.TotalOpenHits
+            + " advisory=" + report.TotalAdvisoryHits
+            + " unconfirmed=" + report.TotalUnconfirmedHits);
         if (!string.IsNullOrEmpty(report.ModFilter))
             sb.AppendLine("mod_filter=" + report.ModFilter);
         foreach (var root in report.ScanRoots.Take(4))

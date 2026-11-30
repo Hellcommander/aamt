@@ -21,7 +21,7 @@ import subprocess
 import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 
@@ -90,6 +90,7 @@ RESTRICTED_DIRS = ("omni",)
 # Ovani packs in an index made before they moved into Omni/.
 NO_AI_PACKS = ("ice sound fx pack", "microscale bugs sound fx pack", "robotic beings sound fx pack")
 OWN_DIR = "made"
+NOT_LIBRARY_DIRS = ("_aamt_index", "_sealed_sources")
 NOISE_ALCHEMY_CREDIT = "Sound effects created with NOISE ALCHEMY – NOISEALCHEMY.COM"
 
 
@@ -652,7 +653,9 @@ def _seven_list(path: Path) -> List[str]:
     """Member paths of a 7z archive (files only)."""
     exe = _seven_zip_exe()
     if exe:
-        out = subprocess.run([exe, "l", "-slt", "-ba", str(path)], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        # -sccUTF-8: without it 7-Zip prints names in the console code page and non-ASCII letters (the Cyrillic "С" in
+        # some bt25 loops) come out as "_", so they never match the index or a later _seven_read.
+        out = subprocess.run([exe, "l", "-slt", "-ba", "-sccUTF-8", str(path)], capture_output=True, text=True, encoding="utf-8", errors="replace")
         names, folder = [], False
         for line in out.stdout.splitlines():
             if line.startswith("Path = "):
@@ -718,15 +721,32 @@ def _iter_seven(path: Path, pack: str) -> Iterable[Tuple[str, str, bytes, str]]:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def iter_library_entries(root: Path) -> Iterable[Tuple[str, str, bytes, str]]:
-    """Yield (pack, inner, bytes, source) for every audio clip under root."""
+def _is_rate_twin(inner: str, names: Set[str]) -> bool:
+    """A 44.1k copy of a clip the same export also carries at 48k (only the 48k copy is indexed)."""
+    parts = inner.split("/")
+    if len(parts) < 2 or parts[-2] != "44.1k":
+        return False
+    return "/".join(parts[:-2] + ["48k", parts[-1]]) in names
+
+
+def _is_reversed(inner: str) -> bool:
+    low = inner.lower()
+    return "reverse" in low or bool(re.search(r"\brev\b", low))
+
+
+def iter_library_entries(root: Path, known: Optional[Set[str]] = None) -> Iterable[Tuple[str, str, bytes, str]]:
+    """Yield (pack, inner, bytes, source) for every audio clip under root. Clips whose asset_id is in `known` are not
+    read at all, and a 7z archive whose clips are all known is not extracted (the bt25 bundle alone is 5 GB)."""
+    known = known or set()
     root = Path(root)
     if not root.is_dir():
         return
     # Zips anywhere under the library; one in a folder is named with that folder (Omni/..., bt25.../...), which is
     # what the license tiers read.
     def under_index(p: Path) -> bool:
-        return p.relative_to(root).parts[0].startswith("_aamt_index")
+        # _aamt_index is the index itself; _sealed_sources holds finished mod sounds staged for sealing (outputs, not
+        # library material: indexing them would make new sounds fail the copy check against their own earlier takes).
+        return p.relative_to(root).parts[0].startswith(NOT_LIBRARY_DIRS)
 
     archives = sorted(p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in (".zip",) + SEVEN_EXTS and not under_index(p)
                       and "__MACOSX" not in p.parts and not p.name.startswith("._"))
@@ -736,11 +756,16 @@ def iter_library_entries(root: Path) -> Iterable[Tuple[str, str, bytes, str]]:
         if arc.suffix.lower() in SEVEN_EXTS:
             pack = arc.relative_to(root).as_posix()
             try:
-                if not any(_is_audio_name(n) for n in _seven_list(arc)):
-                    continue   # a software archive that happens to live here
+                listed = _seven_list(arc)
             except OSError as exc:
                 print(f"  [audio-lib] skip archive {pack}: {exc}")
                 continue
+            names = set(listed)
+            audio = [n for n in listed if _is_audio_name(n) and not _is_rate_twin(n, names) and not _is_reversed(n)]
+            if not audio:
+                continue   # a software archive that happens to live here
+            if all(asset_id(pack, n) in known for n in audio):
+                continue   # everything in it is indexed already: don't extract it
             yield from _iter_seven(arc, pack)
     for zip_path in (p for p in archives if p.suffix.lower() == ".zip"):
         pack = zip_path.relative_to(root).as_posix()
@@ -761,6 +786,8 @@ def iter_library_entries(root: Path) -> Iterable[Tuple[str, str, bytes, str]]:
                 low = info.filename.lower()
                 if "reverse" in low or re.search(r"\brev\b", low):
                     continue
+                if asset_id(pack, fn) in known:
+                    continue
                 try:
                     data = zf.read(info.filename)
                 except Exception as exc:
@@ -779,6 +806,8 @@ def iter_library_entries(root: Path) -> Iterable[Tuple[str, str, bytes, str]]:
             continue
         if p.parent.name == "44.1k" and (p.parent.parent / "48k" / p.name).is_file():
             continue   # unpacked export with the same clip at 48k: index the 48k copy only
+        if asset_id(p.parent.name or "loose", rel) in known:
+            continue
         try:
             yield p.parent.name or "loose", rel, p.read_bytes(), "file"
         except Exception as exc:
@@ -963,7 +992,9 @@ class AudioLibrary:
         spec_rows: List[np.ndarray] = [] if self.spectral is None else [self.spectral]
 
         last_pack = ""
-        for pack, inner, data, source in iter_library_entries(root):
+        # Indexed clips are skipped inside the walker (no read, no 7z extraction); count them as skipped up front.
+        skipped = len(existing)
+        for pack, inner, data, source in iter_library_entries(root, known=set(existing)):
             if pack_filter and pack_filter not in pack.lower():
                 continue
             aid = asset_id(pack, inner)

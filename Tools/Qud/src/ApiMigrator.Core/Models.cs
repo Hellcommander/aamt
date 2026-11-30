@@ -107,6 +107,27 @@ public sealed class RemainingHit
     public string Advice { get; set; } = "";
     public bool NeedsManual { get; set; }
     public string Text { get; set; } = "";
+
+    /// <summary>
+    /// Found by matching the text against the pattern of an [Obsolete] member (the compiler reports these
+    /// as CS0618), as opposed to the notes of the other scanners.
+    /// </summary>
+    public bool IsObsoleteApiMatch { get; set; }
+
+    /// <summary>
+    /// Set by resolve-cs0618: a pattern match in a file the compiler gave warnings for, on a line it did not
+    /// warn about. Usually a member of the same name on another type (a mod's own <c>Is</c> field).
+    /// </summary>
+    public bool Unconfirmed { get; set; }
+
+    /// <summary>
+    /// A PreferXML / PreferHarmonyPatch note from <see cref="OverridePreferenceScanner"/>: advice about an
+    /// ordinary override, not an obsolete call. Listed in reports, not counted as something left to migrate.
+    /// </summary>
+    public bool IsAdvisory =>
+        Member.StartsWith(OverridePreferenceScanner.PreferHarmonyMember + ".", StringComparison.Ordinal) ||
+        (Member.StartsWith(OverridePreferenceScanner.PreferXmlMember + ".", StringComparison.Ordinal) &&
+         !Member.StartsWith(OverridePreferenceScanner.PreferXmlMember + ".Liquid", StringComparison.Ordinal));
 }
 
 public sealed class FileScanResult
@@ -147,7 +168,28 @@ public sealed class MigrationReport
     public int FilesScanned { get; set; }
     public List<FileScanResult> FileResults { get; set; } = new();
     public int TotalAutoFixes => FileResults.Sum(f => f.AppliedFixes.Sum(a => a.Count));
+    /// <summary>Every listed hit, advisory notes and unconfirmed pattern matches included.</summary>
     public int TotalRemainingHits => FileResults.Sum(f => f.RemainingHits.Count);
+    /// <summary>PreferXML / PreferHarmonyPatch notes about ordinary overrides.</summary>
+    public int TotalAdvisoryHits => FileResults.Sum(f => f.RemainingHits.Count(h => h.IsAdvisory));
+    /// <summary>Pattern matches the compiler did not flag (resolve-cs0618 only).</summary>
+    public int TotalUnconfirmedHits => FileResults.Sum(f => f.RemainingHits.Count(h => h.Unconfirmed && !h.IsAdvisory));
+    /// <summary>What is really left to migrate: the hits that are neither advisory nor unconfirmed.</summary>
+    public int TotalOpenHits => TotalRemainingHits - TotalAdvisoryHits - TotalUnconfirmedHits;
+    /// <summary>"3 (+2 advisory override notes, 1 pattern match the compiler did not flag)".</summary>
+    public string OpenHitsSummary()
+    {
+        var extra = new List<string>();
+        if (TotalAdvisoryHits > 0)
+            extra.Add($"{TotalAdvisoryHits} advisory override note(s)");
+        if (TotalUnconfirmedHits > 0)
+            extra.Add($"{TotalUnconfirmedHits} pattern match(es) the compiler did not flag");
+        return extra.Count == 0 ? TotalOpenHits.ToString() : $"{TotalOpenHits} (not counted: {string.Join(", ", extra)})";
+    }
+    /// <summary>CS0618 warnings in scope before the run, when resolve-cs0618 harvested them.</summary>
+    public int? Cs0618Before { get; set; }
+    /// <summary>CS0618 warnings in scope after an apply, when the mod was compiled again to count them.</summary>
+    public int? Cs0618After { get; set; }
 }
 
 public sealed class DiscoveredMember

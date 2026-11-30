@@ -1,0 +1,129 @@
+# Warlock: Riftcaller 0.4.0: one short run for the plugin's unseen steps (about two and a half minutes in game).
+# Needs BotHarness 0.4.0+, Riftcaller plugin 0.6.0; last-played save = a Warlock (wartest).
+# Evidence afterwards: <game>\d2rloader\logs\riftcaller.log ("cast:", "land:", "link:", "hole:", "swallow:", "cross:",
+# "fizzle:", "end:", "bolt:", "mine:", "fold:", "vortex:", "bend:", "horizon:", "accretion:", "touch:",
+# "compress:", "collapse:", "fracture:", "node:"), mods\D2RMM\d2rloader\logs\botharness.log (CAST / FAIL, AIM / HIT).
+waitfor menu 180000
+ui MainMenuHD:Play
+waitfor game 180000
+wait 4000
+console god 1
+# Not 99: that would complete the level 99 achievement.
+cheat level 98
+cheat resetskills
+# Skills do not cast in town: Blood Moor.
+console goto 2
+waitfor area == 2 30000
+wait 3000
+cheat sklvl Rift Pair,10
+rightskill Rift Pair
+# 1) One cast, then wait out the 3 s window: dark seed, marker, fizzle.
+log test 1: one cast, no exit (expect cast: dark seed, land: dark seed, fizzle)
+cast 0.40 0.45 400
+wait 4500
+# 2) Two casts: the pair links over a pack; enemies are pulled in and thrown out of the white hole.
+log test 2: full pair over a pack (expect cast: light seed, link:, swallow:)
+console loc player
+cheat mspawn fallen1,4,1
+wait 600
+cast hostile 400
+cast 0.62 0.40 400
+wait 5000
+# 3) Enemy missiles through the pair: archers shooting through an open pair.
+log test 3: enemy missiles (expect cross: enemy missile)
+cheat killmonster
+wait 300
+console loc player
+cheat mspawn sk_archer1,3,1
+wait 800
+cast hostile 400
+cast 0.30 0.70 400
+wait 6000
+cheat killmonster
+wait 300
+# 4) Rift Bolt at a monster: tear behind it, bolt at us, knock.
+log test 4: Rift Bolt (expect bolt: tear, bolt: leaves the tear, bolt: knocks)
+cheat sklvl Rift Bolt,10
+rightskill Rift Bolt
+console loc player
+cheat mspawn fallen1,2,1
+wait 600
+cast hostile 400
+wait 1500
+# 5) Rift Mine ahead of a pack: lies, goes off, bursts, throws outward.
+log test 5: Rift Mine (expect mine: thrown, mine: lies, mine: goes off, mine: bursts)
+cheat sklvl Rift Mine,10
+rightskill Rift Mine
+cast hostile 400
+wait 3000
+# 6) Fold Space: no pair (nothing), then a pair and a step through it.
+log test 6: Fold Space (expect fold: no pair, then fold: the Warlock steps)
+cheat killmonster
+cheat sklvl Fold Space,10
+rightskill Fold Space
+cast 0.50 0.40 400
+rightskill Rift Pair
+cast 0.40 0.45 400
+cast 0.62 0.40 400
+wait 800
+rightskill Fold Space
+cast 0.45 0.55 400
+wait 1500
+# 7) Space-Time Vortex, then the passives with a pair open over a pack.
+log test 7: vortex and passives (expect vortex: rolls/stops, horizon: slowed, cross: with a higher level)
+cheat sklvl Space-Time Vortex,10
+cheat sklvl Gravitational Lens,10
+cheat sklvl Event Horizon,10
+console loc player
+cheat mspawn fallen1,4,1
+wait 600
+rightskill Space-Time Vortex
+cast hostile 400
+wait 3500
+cheat mspawn sk_archer1,3,1
+wait 600
+rightskill Rift Pair
+cast hostile 400
+cast 0.35 0.65 400
+wait 600
+rightskill Space-Time Vortex
+cast 0.70 0.50 400
+wait 5000
+cheat killmonster
+wait 300
+# 8) Rows 4-6: Accretion and Rift Mastery on a pair over a pack, Compression, Collapse, Fracture.
+log test 8: rows 4-6 (expect touch:, accretion:, compress:, collapse:, fracture:)
+cheat sklvl Accretion,10
+cheat sklvl Rift Mastery,10
+cheat sklvl Spatial Compression,10
+cheat sklvl Dimensional Collapse,10
+cheat sklvl Reality Fracture,10
+console loc player
+cheat mspawn fallen1,5,1
+wait 600
+rightskill Rift Pair
+cast hostile 400
+cast 0.62 0.40 400
+wait 2500
+rightskill Spatial Compression
+cast hostile 400
+wait 2000
+rightskill Dimensional Collapse
+cast 0.50 0.50 400
+wait 800
+cheat mspawn fallen1,5,1
+wait 600
+rightskill Reality Fracture
+cast hostile 400
+wait 7000
+cheat killmonster
+wait 300
+# 9) A node: Riftwalker (the exit carries the Warlock to the white hole).
+log test 9: node Riftwalker (expect node: effect 4, link: Riftwalker)
+cheat sklvl RFC Riftwalker,1
+rightskill Rift Pair
+cast 0.40 0.45 400
+cast 0.62 0.40 400
+wait 1500
+state
+exit

@@ -14,11 +14,25 @@ if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne [System.Thr
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing -ErrorAction Stop
 
 $ErrorActionPreference = "Continue"
-$PSScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-if ([string]::IsNullOrWhiteSpace($PSScriptRoot)) {
-    $PSScriptRoot = $PWD.Path
+$ScriptDir = $PSScriptRoot
+
+if ([string]::IsNullOrWhiteSpace($ScriptDir))
+{
+    if (-not [string]::IsNullOrWhiteSpace($MyInvocation.MyCommand.Path))
+    {
+        $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+    }
+    else
+    {
+        $ScriptDir = (Get-Location).Path
+    }
 }
-$mainScript = Join-Path $PSScriptRoot "UncensoredCharacterImageGenerator.ps1"
+
+if ([string]::IsNullOrWhiteSpace($ScriptDir))
+{
+    $ScriptDir = $PWD.Path
+}
+$mainScript = Join-Path $ScriptDir "UncensoredCharacterImageGenerator.ps1"
 if ([string]::IsNullOrWhiteSpace($mainScript) -or -not (Test-Path $mainScript)) {
     [System.Windows.Forms.MessageBox]::Show("Error: Main script not found at: $mainScript", "Error", "OK", "Error")
     exit 1
@@ -386,7 +400,7 @@ function Invoke-GenerateImage {
     
     try {
         # Import shared modules first
-        $sharedPath = Join-Path $PSScriptRoot "Shared"
+        $sharedPath = Join-Path $ScriptDir "Shared"
         $ollamaModule = Join-Path $sharedPath "OllamaIntegration.psm1"
         if (Test-Path $ollamaModule) {
             Import-Module $ollamaModule -Force -ErrorAction SilentlyContinue
@@ -403,8 +417,13 @@ function Invoke-GenerateImage {
         # Remove the main execution section
         $mainExecutionPattern = '(?s)# ============================================================\s*# MAIN EXECUTION.*$'
         $functionSection = $scriptContent -replace $mainExecutionPattern, ''
-        
-        # Execute just the function definitions
+
+        $debugFile = Join-Path $ScriptDir "debug_functionSection.ps1"
+        $functionSection | Set-Content -Path $debugFile -Encoding UTF8
+
+        Add-Output "Debug file written:"
+        Add-Output $debugFile
+
         Invoke-Expression $functionSection
         
         Add-Output "Functions loaded"
@@ -437,7 +456,7 @@ function Invoke-GenerateImage {
         if ([string]::IsNullOrWhiteSpace($outputPath)) {
             $safeName = $characterName -replace '[^\w\s-]', '' -replace '\s+', '_'
             $timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
-            $outputPath = Join-Path $PSScriptRoot "generated_${safeName}_${timestamp}.png"
+            $outputPath = Join-Path $ScriptDir "generated_${safeName}_${timestamp}.png"
         }
         
         # Ensure output directory exists
@@ -446,7 +465,7 @@ function Invoke-GenerateImage {
         }
         $outputDir = Split-Path -Parent $outputPath
         if ([string]::IsNullOrWhiteSpace($outputDir)) {
-            $outputDir = $PSScriptRoot
+            $outputDir = $ScriptDir
             $outputPath = Join-Path $outputDir (Split-Path -Leaf $outputPath)
         }
         if ([string]::IsNullOrWhiteSpace($outputDir)) {

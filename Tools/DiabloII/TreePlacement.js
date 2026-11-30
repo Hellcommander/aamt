@@ -12,14 +12,16 @@
 //   returns              name -> { SkillRow, SkillColumn, IconCel, reqlevel, reqskill1-3 }, the
 //                        prerequisites already turned into the page's own new skills
 //
-// A new page shows its parent tab's picture, so each new skill takes the cell, level,
-// prerequisites (as arrows) and icon of a skill on that tab. Normally that is its slot skill.
-// Mods that rework the class trees (total conversions) may have moved or removed it, so:
-//   1. the slot skill, if it is a class skill on the parent tab (the unmodded game: always);
-//   2. else the class skill now in the slot's stock cell of the parent tab;
-//   3. else a cell of the parent tab whose skill no new skill has taken yet (row by row), so
-//      the picture still has a frame there;
-//   4. else the stock cell if it is free, or any free cell, with the stock level and icon.
+// A new page shows its parent tab's picture, so each new skill takes a cell that picture frames.
+// The class pictures the game ends up with keep the stock frames even when a total conversion
+// moves skills in the tables (seen 2026-11-27: Reimagined moves Hunger to row 6, the icon theme
+// installed after it brings back the stock Druid picture, framed at row 5), so the frames are
+// the stock cells:
+//   1. the slot's stock cell, with the slot skill's level and icon when it is still a class skill
+//      (else the stock ones) and the stock prerequisites (they are the picture's arrows);
+//   2. a slot without a stock cell on the parent tab: the slot skill's cell now, if free;
+//   3. else a stock-framed cell of the parent tab no new skill has taken yet (row by row);
+//   4. else any free cell, with the stock level and icon.
 // Prerequisites that do not lead to a new skill of the same page are left out (with a warning).
 function placeOnTree(skills, skilldesc, cls, list, stockCells, label) {
   const descs = {};
@@ -29,7 +31,6 @@ function placeOnTree(skills, skilldesc, cls, list, stockCells, label) {
   });
   // Class skills on a tree cell, per page; first row of each name only (findRow does the same).
   const byName = {};
-  const onPage = {};
   skills.rows.forEach((r) => {
     const name = String(r.skill || '').toLowerCase();
     if (!name || byName[name] !== undefined) return;
@@ -40,99 +41,87 @@ function placeOnTree(skills, skilldesc, cls, list, stockCells, label) {
     const row = Number(d.SkillRow);
     const col = Number(d.SkillColumn);
     if (!(row >= 1 && row <= 6 && col >= 1 && col <= 3)) return;
-    const o = { skill: r, desc: d, page: String(d.SkillPage), cell: `${row}/${col}`, row, col };
-    byName[name] = o;
-    (onPage[o.page] = onPage[o.page] || []).push(o);
+    byName[name] = { skill: r, desc: d, page: String(d.SkillPage), row, col };
   });
-  Object.keys(onPage).forEach((p) => onPage[p].sort((a, b) => a.row - b.row || a.col - b.col));
+  // The cells each parent tab's picture frames: the stock cells of the tab's stock skills.
+  const framed = {};
+  Object.keys(stockCells).forEach((k) => {
+    const st = stockCells[k];
+    (framed[String(st[0])] = framed[String(st[0])] || []).push([Number(st[1]), Number(st[2])]);
+  });
+  Object.keys(framed).forEach((p) => framed[p].sort((a, b) => a[0] - b[0] || a[1] - b[1]));
 
   const taken = {}; // page -> cell -> new skill name
-  const used = new Set(); // occupants already given to a new skill
   const placed = {}; // new skill name -> { o, row, col, how }
-  const free = (page, cell) => !(taken[page] && taken[page][cell]);
-  function put(s, o, row, col, how) {
-    const cell = `${row}/${col}`;
-    if (!free(s.parent, cell)) throw new Error(`${label}: two skills share the cell of ${s.slot}`);
-    (taken[s.parent] = taken[s.parent] || {})[cell] = s.name;
-    if (o) used.add(o);
+  const free = (page, row, col) => !(taken[page] && taken[page][`${row}/${col}`]);
+  const stock = (s) => stockCells[s.slot] || null;
+  const onTab = (s) => {
+    const st = stock(s);
+    return st && String(st[0]) === String(s.parent) ? st : null;
+  };
+  function put(s, row, col, how) {
+    if (!free(s.parent, row, col)) throw new Error(`${label}: two skills share the cell of ${s.slot}`);
+    (taken[s.parent] = taken[s.parent] || {})[`${row}/${col}`] = s.name;
+    const o = byName[s.slot.toLowerCase()] || null;
     placed[s.name] = { o, row, col, how };
   }
-  const stock = (s) => stockCells[s.slot] || null;
-  // 1. the slot skill itself
+  // 1. the slot's stock cell
   list.forEach((s) => {
+    const st = onTab(s);
+    if (st && free(s.parent, Number(st[1]), Number(st[2]))) put(s, Number(st[1]), Number(st[2]), 1);
+  });
+  // 2. no stock cell on this tab: where the slot skill sits now
+  list.forEach((s) => {
+    if (placed[s.name] || onTab(s)) return;
     const o = byName[s.slot.toLowerCase()];
-    if (o && o.page === String(s.parent)) put(s, o, o.row, o.col, 1);
+    if (o && o.page === String(s.parent) && free(s.parent, o.row, o.col)) put(s, o.row, o.col, 2);
   });
-  // 2. whoever sits in the slot's stock cell now
+  // 3. a framed cell of the tab no new skill has taken, row by row
   list.forEach((s) => {
-    const st = stock(s);
-    if (placed[s.name] || !st) return;
-    const o = (onPage[s.parent] || []).find((x) => x.row === st[1] && x.col === st[2]);
-    if (o && !used.has(o) && free(s.parent, o.cell)) put(s, o, o.row, o.col, 2);
-  });
-  // 3. the tab's other skills, row by row, for the rest (in their stock order)
-  const rest = list.filter((s) => !placed[s.name]);
-  const order = (s) => (stock(s) ? stock(s)[1] * 10 + stock(s)[2] : 99);
-  rest.sort((a, b) => order(a) - order(b)).forEach((s) => {
-    const o = (onPage[s.parent] || []).find((x) => !used.has(x) && free(s.parent, x.cell));
-    if (o) put(s, o, o.row, o.col, 3);
-  });
-  // 4. no skill left to mirror: the stock cell, or the first free cell
-  rest.forEach((s) => {
     if (placed[s.name]) return;
-    const st = stock(s);
-    let row = st ? st[1] : 0;
-    let col = st ? st[2] : 0;
-    if (!st || !free(s.parent, `${row}/${col}`)) {
-      row = 0;
-      for (let r = 1; r <= 6 && !row; r++) {
-        for (let c = 1; c <= 3 && !row; c++) {
-          if (free(s.parent, `${r}/${c}`)) {
-            row = r;
-            col = c;
-          }
-        }
+    const cell = (framed[String(s.parent)] || []).find(([r, c]) => free(s.parent, r, c));
+    if (cell) put(s, cell[0], cell[1], 3);
+  });
+  // 4. any free cell
+  list.forEach((s) => {
+    if (placed[s.name]) return;
+    for (let r = 1; r <= 6 && !placed[s.name]; r++) {
+      for (let c = 1; c <= 3 && !placed[s.name]; c++) {
+        if (free(s.parent, r, c)) put(s, r, c, 4);
       }
-      if (!row) throw new Error(`${label}: no free cell left for ${s.name}`);
     }
-    put(s, null, row, col, 4);
+    if (!placed[s.name]) throw new Error(`${label}: no free cell left for ${s.name}`);
   });
 
-  // Level, prerequisites and icon of whatever the new skill mirrors.
+  // Level and icon of the slot skill (or the stock ones); the stock prerequisites.
   const pageOf = {};
   list.forEach((s) => (pageOf[s.name] = String(s.parent)));
-  const newOn = (o, page) => {
-    const n = o && list.find((s) => placed[s.name].o === o);
-    return n && pageOf[n.name] === page ? n.name : '';
-  };
   const out = {};
   list.forEach((s) => {
     const p = placed[s.name];
     const st = stock(s);
+    const o = p.o && p.o.page === String(s.parent) ? p.o : null;
     const res = {
-      SkillRow: p.o ? p.o.desc.SkillRow : String(p.row),
-      SkillColumn: p.o ? p.o.desc.SkillColumn : String(p.col),
-      IconCel: p.o ? p.o.desc.IconCel : st ? String(st[4]) : '0',
-      reqlevel: p.o ? p.o.skill.reqlevel : st ? String(st[3]) : '1',
+      SkillRow: String(p.row),
+      SkillColumn: String(p.col),
+      IconCel: o ? o.desc.IconCel : st ? String(st[4]) : '0',
+      reqlevel: o ? o.skill.reqlevel : st ? String(st[3]) : '1',
     };
-    const needs = p.o
-      ? ['reqskill1', 'reqskill2', 'reqskill3'].map((c) => p.o.skill[c] || '')
-      : (st ? st[5] : []).concat(['', '', '']).slice(0, 3);
+    const needs = st
+      ? st[5].concat(['', '', '']).slice(0, 3)
+      : p.o ? ['reqskill1', 'reqskill2', 'reqskill3'].map((c) => p.o.skill[c] || '') : ['', '', ''];
     needs.forEach((need, i) => {
       let mapped = '';
       if (need) {
-        if (p.o) mapped = newOn(byName[need.toLowerCase()], pageOf[s.name]);
-        else {
-          const n = list.find((x) => x.slot.toLowerCase() === need.toLowerCase() && pageOf[x.name] === pageOf[s.name]);
-          mapped = n ? n.name : '';
-        }
+        const n = list.find((x) => x.slot.toLowerCase() === need.toLowerCase() && pageOf[x.name] === pageOf[s.name]);
+        mapped = n ? n.name : '';
         if (!mapped) console.warn(`${label}: ${s.name} drops its prerequisite ${need} (no new skill of the page takes its cell)`);
       }
       res[`reqskill${i + 1}`] = mapped;
     });
     if (p.how > 1) {
-      const what = p.o ? `the cell of ${p.o.skill.skill}` : `an empty cell (row ${p.row}, column ${p.col})`;
-      console.warn(`${label}: ${s.slot} is not on its tab (another mod changed the class tree); ${s.name} takes ${what}`);
+      const why = ['', '', 'where the slot skill sits now', 'a framed cell left over', 'a free cell'][p.how];
+      console.warn(`${label}: ${s.slot} has no stock cell for this tab in STOCK_CELLS (or it is taken); ${s.name} takes ${why}: row ${p.row}, column ${p.col}`);
     }
     out[s.name] = res;
   });

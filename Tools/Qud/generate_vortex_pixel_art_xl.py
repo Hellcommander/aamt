@@ -408,5 +408,20 @@ def main() -> int:
     return 0 if ok == len(jobs) else 1
 
 
+def _gpu_hub():
+    """The toolkit GPU hub (Tools\\Common\\gpu_hub.py, stdlib only): one CUDA job at a time, the game included."""
+    hub = sys.modules.get("gpu_hub")
+    if hub is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("gpu_hub", Path(__file__).resolve().parents[1] / "Common" / "gpu_hub.py")
+        hub = importlib.util.module_from_spec(spec)
+        sys.modules["gpu_hub"] = hub
+        spec.loader.exec_module(hub)
+    return hub
+
+
 if __name__ == "__main__":
+    if torch.cuda.is_available() and "--map-only" not in sys.argv:
+        with _gpu_hub().gpu_job("Qud vortex SDXL pixel art"):
+            sys.exit(main())
     sys.exit(main())

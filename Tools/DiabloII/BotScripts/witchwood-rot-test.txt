@@ -1,0 +1,83 @@
+# Druid: Wild Spirits 0.8.0, Witchwood: one short run for the new engine pieces (about a minute in game).
+# Needs BotHarness 0.3.0+, SkillModifiers 0.7.2, Weather, OnHit, RoutineSlots; last-played save = a Druid.
+# Evidence afterwards (mods\D2RMM\d2rloader\logs): botharness.log CAST / FAIL and expectstate lines,
+# weather.log "mark:" / "break:" / "harvest:", onhit.log "hit: ... routine run", skillmodifiers.log.
+waitfor menu 180000
+ui MainMenuHD:Play
+waitfor game 180000
+wait 4000
+console god 1
+# Not 99: that would complete the level 99 achievement.
+cheat level 98
+cheat resetskills
+# Skills do not cast in town: Blood Moor.
+console goto 2
+waitfor area == 2 30000
+wait 3000
+# 1) Rot Hex + Seeding Rot (an "after" effect places a device; 2 marks a cast; the 3rd cast bursts)
+log test 1: Rot Hex + Seeding Rot (expect weather mark x3, break)
+cheat sklvl Rot Hex,10
+cheat sklvl wsm rh c,1
+console loc player
+cheat mspawn fallen1,3,1
+rightskill Rot Hex
+cast 0.40 0.60 1500
+cast 0.40 0.60 1500
+cast 0.40 0.60 1500
+cheat killmonster
+wait 300
+# 2) Withering Ring + Ring of Rot (a gated option: its state, then OnHit -> Mark where the ring strikes)
+log test 2: Withering Ring + Ring of Rot (expect state wsmwrcg, onhit routine, weather mark)
+cheat sklvl Withering Ring,10
+cheat sklvl wsm wr c,1
+wait 600
+expectstate wsmwrcg on
+console loc player
+cheat mspawn fallen1,3,1
+rightskill Withering Ring
+cast 0.40 0.60 1500
+cast 0.40 0.60 1500
+# 3) Blight Tide on the Cast routine (194) + Harvest of Rot (spends the marks test 2 left)
+log test 3: Blight Tide (routine 194) + Harvest of Rot (expect CAST, weather harvest)
+cheat sklvl Blight Tide,10
+cheat sklvl wsm bt c,1
+rightskill Blight Tide
+cast 0.40 0.60 1800
+cheat killmonster
+wait 300
+# 4) Seedburst on the Cast routine, plain and with Seeds of Rot (device where it is aimed)
+log test 4: Seedburst (routine 194), then + Seeds of Rot
+cheat sklvl Seedburst,10
+console loc player
+cheat mspawn fallen1,3,1
+rightskill Seedburst
+cast 0.40 0.60 1500
+cheat sklvl wsm sb c,1
+cast 0.40 0.60 1500
+cheat killmonster
+wait 300
+# 5) Leechroot + Barbed Root (gated strike curse on the lashes, hit function 31 kept)
+log test 5: Leechroot + Barbed Root (expect state wsmlrgg, onhit routine on the lashes)
+cheat sklvl Leechroot,10
+cheat sklvl wsm lr g,1
+wait 600
+expectstate wsmlrgg on
+console loc player
+cheat mspawn fallen1,3,1
+rightskill Leechroot
+cast 0.40 0.60 3000
+cheat killmonster
+wait 300
+# 6) Barkskin + Barkward Pack (level effect) and Overrun stacks (3 blessing casts)
+log test 6: Barkskin / Overgrowth + Overrun (expect state wsmogc after the 3rd cast)
+cheat sklvl Barkskin,10
+cheat sklvl Overgrowth,10
+cheat sklvl wsm og c,1
+rightskill Barkskin
+cast 0.40 0.60 1500
+cast 0.40 0.60 1500
+rightskill Overgrowth
+cast 0.40 0.60 1500
+expectstate wsmogc on
+state
+exit

@@ -79,6 +79,15 @@ SD server at load) get a PyTorch VRAM cap worked out from FREE memory minus 768 
 `AAMT_GPU_VRAM_FRACTION`=<share> fixed / 0 off; SA3 keeps its own 0.6) so OOM is an error,
 not a spill. A fixed share of total VRAM is wrong: 90% already reached past physical memory. `python Tools\Common\gpu_hub.py --status` shows lease, card and servers.
 
+The game is a GPU job too (2026-11-26: D2R launched beside an SD job that held the lease, hard
+reset). Never start D2R / D2RLoader by hand from a tool call: `Invoke-D2RBotTest.ps1` takes the
+lease first (`gpu_hub.py --hold-for-game`, kept until the game closes) and does not start the game
+when another job holds it, the card is busy, or Ollama has a model loaded. A job holding the lease
+when the user starts the game stops its servers, unloads its models between requests and waits
+until the game is closed. A script that puts a model on the card by itself (worker in its own venv)
+wraps its run in `gpu_hub.gpu_job(label)`: no request lock, a no-op under a parent that holds the
+lease (found by the parent chain even without `AAMT_GPU_JOB_OWNER`), its own lease when run alone.
+
 ## Audio (Stable Audio 3 + D:\assets\audio)
 
 SFX belong on the `audio` stage. Agents retrieve from the purchased zip library,

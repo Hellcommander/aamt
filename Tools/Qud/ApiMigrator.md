@@ -558,6 +558,56 @@ hits remain in the report with Code + Advice blocks.
 - **`resolve-cs0618 --mod X --from-log <log>`** now only touches files under mod X (a bare name resolves under
   the Mods root). Before, it processed every file the log named, in every mod.
 
+### 2026-11-27 changes — the five call sites four mods needed hand fixes for
+
+Signatures checked against the 2.0.212.32 decompile (`IComponent<GameObject>.DidX`, `Messaging.XDidY`,
+`ReplaceBuilder.EmitMessage`, `GameObject.poss`/`t`, `SerializationReader.VersionCollection`).
+
+- **`X.poss(expr)`** (`GameTextCallSiteFixer`): the owned thing no longer has to be a literal.
+  `"from " + who.poss(what) + "."` becomes
+  `"from =object.the.name's:withTitles= ".StartReplace().SetObject(who).ToString() + what + "."`
+  (`=object.a.name's:withTitles=` for `Definite: false`, capital `The`/`A` for `Poss`). `poss(GameObject)` is a
+  different overload with a different replacer and there is no type information, so the rewrite only happens
+  when the argument is plainly a string: a literal or a concatenation with one, a display-name member
+  (`item.ShortDisplayName`), `string.X(...)`, or an identifier whose nearest visible declaration is `string`.
+  Anything else stays for a human. The result is bracketed when a member access follows (`.ToUpper()`).
+- **`X?.t() ?? "fallback"`**: becomes `(X != null ? "=object.the.name=".StartReplace().SetObject(X).ToString() : "fallback")`.
+  A bare `X?.t()` gets `: null`. When the call sits behind a binary operator (`"at " + X?.t() ?? "y"`) the
+  `??` applies to the whole concatenation, so only the call is rewritten and the `??` stays. Same for
+  `?.an()`, `?.does("v")`, `?.poss(...)`. `a?.b?.t()` and `Find()?.t()` are left alone; `Find().t()` is now
+  left alone too (it used to be rewritten into `Find()."…"`).
+- **`DidX`** now follows the real parameter order: the 6th/7th positional arguments are `ColorAsGoodFor` /
+  `ColorAsBadFor` (they were read as the subject), and `AlwaysVisible`, `FromDialog`, `UsePopup` are carried to
+  `EmitMessage` whether positional or named. The old method wrote `EndMark ?? "."`, so a call without an end
+  mark now gets the full stop it always printed; an Extra that opens with `,` `;` `.` gets no space; an
+  explicit `Color` drops the colour targets, as the old method did. A `SubjectOverride` string, a
+  `SubjectPossessedBy`/`Source` object or any other non-default trailing argument leaves the call for a human.
+  A verb held in a string variable is built around:
+  `("=subject.Does:" + verb + "=" + (string.IsNullOrEmpty(extra) ? "" : " " + extra) + ".").StartReplace().SetSubject(S).EmitMessage(...)`.
+  `part.DidX(...)` uses `part.GetBasisGameObject()` as the subject (it used to pass the part itself to
+  `SetSubject`, which `EmitMessage` then casts to `GameObject`). In a file that declares its own `DidX(...)`
+  helper, unqualified `DidX(` calls are that helper and are not touched.
+- **`XDidY`, `XDidYToZ`, `DidXToY`** get the same full stop when the call gives no end mark
+  (`Messaging.XDidY` and `XDidYToZ` both write `EndMark ?? "."`): `XDidY(who, "slow", "down")` →
+  `"=subject.Does:slow= down."`. An explicit `""` still means no mark. Lines rewritten before this date are
+  not touched by a new run (the call is gone, so the tool cannot tell a dropped default from an explicit `""`).
+- **`Reader.ModVersions`** (`ModVersionsFixer`, new): `Reader.ModVersions[Mod.ID]` → `Reader.Version[Mod]`,
+  `Reader.ModVersions["id"]` → `Reader.Version["id"]`, `.TryGetValue(id, out v)` → `.Version.TryGet(id, out v)`,
+  `.ContainsKey(id)` → `.Version.TryGet(id, out _)`. Only receivers declared as `SerializationReader` in the
+  file. **Behaviour change:** the old indexer threw for a mod the save does not know; `Version[...]` returns
+  `Version.Zero` (the rule name in the report says so). Other uses (`.Count`, enumeration) are reported.
+- **"Remaining" counts what is left.** `resolve-cs0618` printed "3 auto-fix(es), 8 remaining" for a mod with 3
+  obsolete calls left: the compiler's line numbers are those of the file before the rewrite, an inserted
+  `using` moved every later line, so each remaining call was listed twice; advisory PreferXML /
+  PreferHarmonyPatch notes and pattern matches the compiler never warned about (a mod's own `Is` field) were
+  counted as well. Hits are now compared on original lines, advisory notes and unconfirmed pattern matches
+  are listed but not counted, and after `--compile --apply` the mod is compiled once more and the real number
+  of CS0618 warnings left is printed:
+  `Migrator: 6 auto-fix(es); left to migrate: 0 (not counted: 2 advisory override note(s), 1 pattern match(es) the compiler did not flag)`
+  `Compiled again after the apply: 0 CS0618 warning(s) left (6 before).`
+  `migrate` (no compiler) shows the advisory split only; its pattern scan can still list a match that is not
+  an obsolete call.
+
 ### Apply guards (`ApplyGuard.cs`) — on by default with `--apply`
 
 Added 2026-11-12 after a run over real mods found rewrites that compiled but changed message text, and

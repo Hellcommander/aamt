@@ -712,6 +712,22 @@ DIRS.forEach((dir) => {
     if (!table || !table.headers.includes(col)) return;
     const byCut = new Map();
     let long = 0;
+    // Two rows with the very same name: the game numbers the names it has seen, so the second row
+    // gets no number of its own and every row behind it is linked one row too low (seen 2026-11-28:
+    // a filler row named 'concentrate' at states row 320 made every later state run the row above
+    // its own; Quill Rat gave a curse's buff instead of shapeshifting).
+    const first = new Map();
+    const twice = [];
+    table.rows.forEach((r, i) => {
+      const name = lower(String(r[col] || '').trim());
+      if (!name || name === 'expansion') return;
+      if (first.has(name)) twice.push(`row ${i} "${r[col]}" (first at row ${first.get(name)})`);
+      else first.set(name, i);
+    });
+    if (twice.length && t !== 'monseq') { // monseq.txt repeats a sequence name on purpose (one row per frame block)
+      (t === 'states' ? bad : warn)(`${t}.txt: ${twice.length} row(s) repeat a name the table already has: ${twice.slice(0, 4).join(', ')}${twice.length > 4 ? ', ...' : ''}. ` +
+        'The game links every row behind such a row one row too low; give the row its own name.');
+    }
     table.rows.forEach((r, i) => {
       const name = String(r[col] || '');
       if (!name || Buffer.byteLength(name) <= NAME_MAX) return;
@@ -837,7 +853,10 @@ DIRS.forEach((dir) => {
     // A stub (name and *ID only, as the game keeps Reign of the Warlock rows in the base tables, and
     // converted mods add for rows only the main table has) repeats the main table's name: nothing to look up.
     const stub = Object.keys(r).every((c) => c === 'Missile' || c[0] === '*' || r[c] === '' || r[c] == null);
-    if (!stub && /\d$| /.test(r.Missile)) bad(`missile name "${r.Missile}" ends in a digit or has a space (the HD lookup rewrites those)`);
+    // The HD lookup rewrites such a name ("ice crack 1" -> ice_crack_1, bolt2 -> bolt_2): fine when the
+    // mod's missiles.json has the entry under the rewritten key (total conversions name theirs so).
+    const hdName = lower(r.Missile).replace(/ /g, '_').replace(/([^_\d])(\d+)$/, '$1_$2');
+    if (!stub && /\d$| /.test(r.Missile) && hdMissiles[hdName] === undefined) bad(`missile name "${r.Missile}" ends in a digit or has a space (the HD lookup rewrites those) and missiles.json has no entry ${hdName}`);
     if (r.Skill && !skillBy[lower(r.Skill)]) bad(`missile ${r.Missile}.Skill = ${r.Skill}: no such skill`);
     SUB_MISSILE_COLS.forEach((c) => {
       if (!r[c]) return;
@@ -850,7 +869,7 @@ DIRS.forEach((dir) => {
       calcRefs(r[c], 'miss').forEach((s) => { if (!missileBy[lower(s)]) bad(`missile ${r.Missile}.${c} refers to unknown missile ${s}`); });
     });
     // Padding rows only keep the two tables the same length.
-    if (hdMissiles[r.Missile] === undefined && !/pad[a-z]*$/.test(r.Missile)) noHd.push(r.Missile);
+    if (hdMissiles[r.Missile] === undefined && hdMissiles[hdName] === undefined && !/pad[a-z]*$/.test(r.Missile)) noHd.push(r.Missile);
   });
   if (noHd.length) console.log(`  new missiles without an HD entry (drawn with no effect): ${noHd.join(', ')}`);
 
@@ -1087,6 +1106,88 @@ if (toCheck.size) {
 }
 console.log(`HD: ${[...record.written].filter((k) => /^hd\/missiles\/.+\.json$/.test(k) && k !== 'hd/missiles/missiles.json').length} own missile definitions, ${Object.keys(record.copied).length} files copied from mod folders, ${toCheck.size} game files they depend on checked`);
 
+// SkillModifiers plugin tables (<game>\mods\SkillModifiers, 0.7.0; 0.8.0 nodes optional): modifiers, branches, combos, amps,
+// ampslots, checked the way the plugin builds them (rows it would leave out are problems here).
+{
+  const SM_TABLES = {
+    modifiers: ['skill', 'modifier', 'group', 'minpoints', 'mode', 'variant', 'name', 'desc'],
+    branches: ['skill', 'group', 'after', 'node', 'name'],
+    combos: ['skill', 'a', 'b', 'variant'],
+    amps: ['socket', 'node', 'page', 'minpage'],
+    ampslots: ['skill', 'offensive', 'utility', 'defensive'],
+  };
+  const TEXT_COLS = new Set(['name', 'desc']);
+  DIRS.forEach((dir) => {
+    const read = (name) => {
+      const where = `${dir}d2rloader/skillmodifiers/${name}.txt`;
+      const text = files[where];
+      if (typeof text !== 'string') return null;
+      const lines = text.replace(/\r/g, '').replace(/\n$/, '').split('\n').map((l) => l.split('\t'));
+      const head = lines[0];
+      if (head.join('\t') !== SM_TABLES[name].join('\t')) bad(`${where}: header must be exactly ${SM_TABLES[name].join(', ')}`);
+      const rows = [];
+      lines.slice(1).forEach((cells, i) => {
+        const bad1 = cells.length !== head.length || head.some((h, k) => !TEXT_COLS.has(h) && !/^\d+$/.test(cells[k]));
+        if (bad1) return bad(`${where}: row ${i + 1} is malformed (numbers, one per column; name/desc text)`);
+        rows.push({ n: i + 1, ...Object.fromEntries(head.map((h, k) => [h, TEXT_COLS.has(h) ? cells[k] : Number(cells[k])])) });
+      });
+      return { where, rows };
+    };
+    const t = Object.fromEntries(Object.keys(SM_TABLES).map((k) => [k, read(k)]));
+    if (!t.modifiers && !t.branches && !t.amps) return;
+    const skillRows = now(`${dir}skills.txt`, 'tsv').rows;
+    const descBy = {};
+    now(`${dir}skilldesc.txt`, 'tsv').rows.forEach((d) => (descBy[lower(d.skilldesc)] = descBy[lower(d.skilldesc)] || d));
+    const name = (id) => (skillRows[id] ? skillRows[id].skill : `row ${id}`);
+    const modOf = {}; // modifier id -> row
+    const groupsOf = {}; // skill -> Set(groups)
+    (t.modifiers ? t.modifiers.rows : []).forEach((r) => {
+      const w = `${t.modifiers.where}: row ${r.n} (${name(r.skill)} / ${name(r.modifier)})`;
+      if (!skillRows[r.skill] || !skillRows[r.modifier] || r.skill === r.modifier) return bad(`${w}: skill and modifier must be two skills.txt rows`);
+      if (modOf[r.modifier]) return bad(`${w}: the modifier is listed twice`);
+      if (r.group > 255 || r.mode > 3 || (r.mode && !skillRows[r.variant])) return bad(`${w}: group <= 255, mode 0-3, a variant row for modes 1-3`);
+      if (r.name.length > 47 || r.desc.length > 159) bad(`${w}: name <= 47 and desc <= 159 characters`);
+      modOf[r.modifier] = r;
+      (groupsOf[r.skill] = groupsOf[r.skill] || new Set()).add(r.group);
+    });
+    Object.values(modOf).forEach((r) => { if (modOf[r.skill]) bad(`${t.modifiers.where}: ${name(r.skill)} is itself a modifier and has modifiers`); });
+    const nodes = new Set();
+    (t.branches ? t.branches.rows : []).forEach((r) => {
+      const w = `${t.branches.where}: row ${r.n} (${name(r.skill)} branch ${r.group})`;
+      const groups = groupsOf[r.skill] || new Set();
+      if (!groups.has(r.group) || r.group > 240) return bad(`${w}: the skill has no choice group ${r.group} in modifiers.txt`);
+      if (r.after && !groups.has(r.after)) bad(`${w}: it opens after group ${r.after}, which the skill does not have`);
+      if (r.node) {
+        const node = skillRows[r.node];
+        const d = node && descBy[lower(node.skilldesc)];
+        if (!node || nodes.has(r.node) || modOf[r.node]) bad(`${w}: its node must be a skills.txt row of its own, not a modifier`);
+        else if (!d || !(Number(d.SkillPage) >= 1)) bad(`${w}: its node ${node.skill} has no skill page cell, so it cannot be clicked`);
+        nodes.add(r.node);
+      }
+    });
+    (t.combos ? t.combos.rows : []).forEach((r) => {
+      const ok = [r.a, r.b].every((m) => modOf[m] && modOf[m].skill === r.skill) && r.a !== r.b && skillRows[r.variant];
+      if (!ok) bad(`${t.combos.where}: row ${r.n}: a and b must be two modifiers of ${name(r.skill)} and variant a skills.txt row`);
+    });
+    const slots = {};
+    (t.ampslots ? t.ampslots.rows : []).forEach((r) => (slots[r.skill] = [r.offensive, r.utility, r.defensive]));
+    const socketSeen = new Set();
+    (t.amps ? t.amps.rows : []).forEach((r) => {
+      const m = modOf[r.socket];
+      const w = `${t.amps.where}: row ${r.n} (${name(r.socket)})`;
+      if (!m || m.group < 241 || m.group > 243) return bad(`${w}: the socket must be a modifiers.txt row of group 241-243`);
+      if (socketSeen.has(r.socket)) return bad(`${w}: the socket is listed twice`);
+      socketSeen.add(r.socket);
+      // node 0 (SkillModifiers 0.8.0): no page node, the right-click picker puts the amplifier in.
+      if (r.node && (!skillRows[r.node] || modOf[r.node] || nodes.has(r.node))) bad(`${w}: its node must be a skills.txt row of its own (or 0)`);
+      if (!(slots[m.skill] && slots[m.skill][m.group - 241] > 0)) bad(`${w}: ${name(m.skill)} has no ${['offensive', 'utility', 'defensive'][m.group - 241]} slot in ampslots.txt`);
+    });
+    const sockets = Object.values(modOf).filter((r) => r.group >= 241);
+    if (sockets.some((r) => !socketSeen.has(r.modifier))) bad(`${dir}: socket rows (groups 241-243) without an amps.txt row: ${sockets.filter((r) => !socketSeen.has(r.modifier)).map((r) => name(r.modifier)).slice(0, 5).join(', ')}`);
+    console.log(`SkillModifiers ${dir}: ${Object.keys(modOf).length} modifiers, ${t.branches ? t.branches.rows.length : 0} branches, ${t.combos ? t.combos.rows.length : 0} combined variants, ${t.amps ? t.amps.rows.length : 0} amplifier sockets`);
+  });
+}
+
 // PetAI plugin tables (<game>\mods\PetAI): all four, checked the way the plugin (0.6.0) reads them.
 // Format: plain line-feed text, final line feed, a header with exactly the plugin's columns (the
 // loader rejects a file that lacks one), numbers only. Values: what the plugin would skip or
@@ -1168,8 +1269,8 @@ console.log(`HD: ${[...record.written].filter((k) => /^hd\/missiles\/.+\.json$/.
       const mon = monsters[r.monster];
       const skill = skillRows[r.skill];
       const stance = r.slot === 11;
-      if (r.skill === 0 || r.slot > 11 || r.window > (stance ? 30000 : 750) || (stance && (r.attarget < 1 || r.attarget > 999))) {
-        return bad(`${commands.where}: row ${r.n}: skill above 0, slot 0-11, window at most 750 (stances 30000), a stance's attarget 1-999 (the plugin skips it)`);
+      if (r.skill === 0 || (r.slot > 11 && (r.slot < 21 || r.slot > 28)) || r.window > (stance ? 30000 : 750) || (stance && (r.attarget < 1 || r.attarget > 999))) {
+        return bad(`${commands.where}: row ${r.n}: skill above 0, slot 0-11 or 21-28 (PetAI 0.13.0: a skill, then it ends itself), window at most 750 (stances 30000), a stance's attarget 1-999 (the plugin skips it)`);
       }
       if (!skill || String(skill.srvdofunc) !== '179') return bad(`${commands.where}: row ${r.n}: skill row ${r.skill} ${skill ? `(${skill.skill}) has srvdofunc ${skill.srvdofunc || 'empty'}, not 179` : 'does not exist'}`);
       if (stance) {
@@ -1177,7 +1278,8 @@ console.log(`HD: ${[...record.written].filter((k) => /^hd\/missiles\/.+\.json$/.
         return;
       }
       if (!mon) return bad(`${commands.where}: row ${r.n}: monster row ${r.monster} does not exist`);
-      if (r.slot >= 1 && r.slot <= 8 && !slotSkill(mon, r.slot)) return bad(`${commands.where}: row ${r.n}: ${mon.Id} has no Skill${r.slot} with a mode`);
+      const useSlot = r.slot >= 21 ? r.slot - 20 : r.slot; // 21-28: skill 1-8, then the pet ends itself
+      if (useSlot >= 1 && useSlot <= 8 && !slotSkill(mon, useSlot)) return bad(`${commands.where}: row ${r.n}: ${mon.Id} has no Skill${useSlot} with a mode`);
       if (r.attarget > 1) warn(`${commands.where}: row ${r.n}: attarget ${r.attarget} reads as 1`);
       (bySkill[skill.skill] = bySkill[skill.skill] || []).push(r);
     });
@@ -1188,7 +1290,7 @@ console.log(`HD: ${[...record.written].filter((k) => /^hd\/missiles\/.+\.json$/.
         if (seen.has(r.monster)) warn(`${commands.where}: ${name} lists monster row ${r.monster} twice; only the first row is used`);
         seen.add(r.monster);
       });
-      const what = (r) => (r.slot === 0 ? 'burst' : r.slot === 9 ? 'strike' : r.slot === 10 ? 'shoot' : slotSkill(monsters[r.monster], r.slot));
+      const what = (r) => (r.slot === 0 ? 'burst' : r.slot === 9 ? 'strike' : r.slot === 10 ? 'shoot' : r.slot >= 21 ? `${slotSkill(monsters[r.monster], r.slot - 20)}, then gone` : slotSkill(monsters[r.monster], r.slot));
       const sample = rows.slice(0, 6).map((r) => `${monsters[r.monster].Id} ${what(r)}`).join(', ');
       console.log(`  ${dir} PetAI command ${name}: ${rows.length} pet kind(s)${rows.length > 64 ? ' (PetAI 0.6.0+: 0.5.0 lost most of these orders)' : ''}: ${sample}${rows.length > 6 ? ', ...' : ''}`);
     });
@@ -1346,6 +1448,45 @@ console.log(`HD: ${[...record.written].filter((k) => /^hd\/missiles\/.+\.json$/.
     });
     console.log(`AssetMerge animdata.txt: ${rows.length} row(s) (needs the AssetMerge plugin)`);
   }
+}
+
+// ---------------------------------------------------------------------------
+// D2RLoader custom tables (global/excel[/base]/d2rloader/**.txt), as the mods left them. The game's
+// Excel reader asserts on a table with a header and no rows (Fog Excel.cpp:180 "file", seen
+// 2026-11-26 on WarlockPact possessextra.txt) and exits before the menu, while a MISSING optional
+// table only logs a WARN. So a mod writes such a table only when it has rows. A last line without a
+// line break is a warning (not seen to crash; D2RMM's writeTsv always ends with one, writeTxt and copies may not).
+// ---------------------------------------------------------------------------
+{
+  const LOADER_TABLE = /^global\/excel\/(base\/)?d2rloader\/.+\.txt$/;
+  const keys = new Set([...record.written, ...Object.keys(record.copied)].filter((k) => LOADER_TABLE.test(k)));
+  let checked = 0;
+  [...keys].sort().forEach((key) => {
+    let v = files[key];
+    let by = (fileOps.get(key) || { writers: [] }).writers.slice(-1)[0];
+    if (v === undefined) {
+      if (!record.copied[key]) return;
+      v = fs.readFileSync(record.copied[key], 'latin1');
+      const copy = record.copyLog.filter((c) => c.file === key).slice(-1)[0];
+      if (copy) by = copy.mod;
+    }
+    checked++;
+    const who = by ? ` (last written by ${by})` : '';
+    if (v && Array.isArray(v.headers) && Array.isArray(v.rows)) {
+      const rows = v.rows.filter((r) => v.headers.some((h) => String(r[h] === undefined ? '' : r[h]).trim() !== ''));
+      if (!rows.length) bad(`${key}${who} has a header and no data rows: the game asserts at data load (Excel.cpp:180 "file") and exits; write the table only when it has rows (a missing optional D2RLoader table only logs a warning)`);
+      return;
+    }
+    const text = String(v).replace(/^﻿/, '');
+    const lines = text.split(/\r?\n/).filter((l) => l.replace(/\t/g, '').trim() !== '');
+    if (!lines.length) bad(`${key}${who} is empty (no header, no rows): like a header-only table this fails the game's data load (Excel.cpp:180 "file"); leave the file out instead`);
+    // One line of numbers is a plugin's own value file (FaillesEnChaine riftchain/scope.txt
+    // "6<TAB>first<TAB>count"), not a header: a header names columns.
+    else if (lines.length === 1 && lines[0].split('\t').some((c) => /^-?\d+(\.\d+)?$/.test(c.trim()))) warn(`${key}${who} is one line of values, no header: fine if its plugin reads it itself, but if the plugin loads it as an Excel table the game takes that line as the header, finds no rows and exits (Excel.cpp:180 "file")`);
+    else if (lines.length === 1) bad(`${key}${who} has a header and no data rows: the game asserts at data load (Excel.cpp:180 "file") and exits; write the table only when it has rows (a missing optional D2RLoader table only logs a warning)`);
+    else if (!/\n$/.test(text)) warn(`${key}${who}: the last line has no line break (D2RLoader tables are read line by line; the last row may be dropped or misread); end the file with "\\n"`);
+  });
+  if (checked) console.log(`D2RLoader tables: ${checked} checked for header-only, empty and unterminated files`);
 }
 
 // ---------------------------------------------------------------------------

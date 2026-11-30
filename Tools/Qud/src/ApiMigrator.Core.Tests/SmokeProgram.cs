@@ -2505,7 +2505,11 @@ var engine = new RuleEngine(
     AssertContains(extendedOut, ".SetSubject(O).EmitMessage()", "named XDidY actor");
     AssertContains(extendedOut, "EmitMessage(ColorAsGoodFor: ParentObject)", "named XDidY good color");
     AssertContains(extendedOut, ".SetArgument(\"extra\", \"a cone of \" + GetBreathName())", "dynamic extra retained");
-    AssertContains(extendedOut, ".SetSubject(Object)", "trailing DidX subject retained");
+    // 2026-11-27: the 6th positional DidX argument is ColorAsGoodFor (IComponent<GameObject>.DidX signature),
+    // not the subject. The subject is always the basis object; this class is no Effect, so ParentObject.
+    AssertContains(extendedOut,
+        "\"=subject.Does:are= incapacitated!\".StartReplace().SetSubject(ParentObject).EmitMessage(ColorAsGoodFor: Object)",
+        "6th positional DidX argument is the good-colour target");
     AssertNotContains(extendedOut, "string verb1", "consumed verb local removed");
     AssertNotContains(extendedOut, "string extra1", "consumed extra local removed");
     AssertNotContains(extendedOut, "string termiPun1", "consumed punctuation local removed");
@@ -3408,6 +3412,277 @@ var engine = new RuleEngine(
     {
         try { Directory.Delete(tmp, true); } catch { /* best-effort */ }
     }
+}
+
+// 2026-11-27 — the call sites four mods needed hand fixes for:
+// poss(expr), go?.t() ?? "x", DidX colour targets and run-time verb, Reader.ModVersions, and the "remaining" count.
+{
+    // 1. X.poss(expr): the owned thing stays an expression behind the possessive fragment.
+    const string possSrc = """
+        class PossText {
+          void Hurt(GameObject target, int amount, string what, bool flag) {
+            target.TakeDamage(ref amount, Message: "from " + ParentObject.poss(what) + ".", Indirect: true);
+            target.TakeDamage(ref amount, Message: "from " + c.Wearer.poss(c.Item.ShortDisplayName) + ".");
+            string a = ParentObject.poss(what, Definite: false) + "!";
+            string b = ParentObject.poss(what).ToUpper();
+            string k = ParentObject.poss(flag ? "claw" : what);
+          }
+          string Keep(GameObject owner, GameObject weapon, object thing) => owner.poss(weapon) + owner.poss(thing);
+        }
+        """;
+    var (possOut, possN) = GameTextCallSiteFixer.Fix(possSrc);
+    Assert(possN == 4, "poss(expr) rewrites: " + possN);
+    AssertContains(possOut,
+        "Message: \"from =object.the.name's:withTitles= \".StartReplace().SetObject(ParentObject).ToString() + what + \".\", Indirect: true);",
+        "poss(string parameter) inside a concatenation");
+    AssertContains(possOut,
+        "Message: \"from =object.the.name's:withTitles= \".StartReplace().SetObject(c.Wearer).ToString() + c.Item.ShortDisplayName + \".\");",
+        "poss(display name member)");
+    AssertContains(possOut,
+        "string a = \"=object.a.name's:withTitles= \".StartReplace().SetObject(ParentObject).ToString() + what + \"!\";",
+        "poss(expr, Definite: false) uses the indefinite article");
+    AssertContains(possOut,
+        "string b = (\"=object.the.name's:withTitles= \".StartReplace().SetObject(ParentObject).ToString() + what).ToUpper();",
+        "poss(expr) followed by a member access is bracketed");
+    AssertContains(possOut, "ParentObject.poss(flag ? \"claw\" : what)", "poss(expr of unknown type) is left alone");
+    AssertContains(possOut, "owner.poss(weapon) + owner.poss(thing)", "poss(GameObject) / poss(object) are left alone");
+    AssertContains(possOut, "using XRL.World.Text;", "poss(expr) adds the using");
+
+    // 2. go?.t() ?? "fallback": an explicit null test, because SetObject(null) is not null.
+    const string nullCondSrc = """
+        class NullCond {
+          void Say(Ctx c, string text) {
+            Out(text.Replace("$other", c.Other?.t() ?? "it"));
+            string n = c.Other?.t();
+            string m = "at " + c.Other?.t() ?? "nothing";
+            string d = a?.b?.t() ?? "x";
+            string e = Find()?.t() ?? "x";
+            string f = Find().t();
+          }
+        }
+        """;
+    var (ncOut, ncN) = GameTextCallSiteFixer.Fix(nullCondSrc);
+    Assert(ncN == 3, "null-conditional t() rewrites: " + ncN);
+    AssertContains(ncOut,
+        "Out(text.Replace(\"$other\", (c.Other != null ? \"=object.the.name=\".StartReplace().SetObject(c.Other).ToString() : \"it\")));",
+        "go?.t() ?? \"it\" takes the fallback into the conditional");
+    AssertContains(ncOut,
+        "string n = (c.Other != null ? \"=object.the.name=\".StartReplace().SetObject(c.Other).ToString() : null);",
+        "bare go?.t() keeps null for a null object");
+    AssertContains(ncOut,
+        "string m = \"at \" + (c.Other != null ? \"=object.the.name=\".StartReplace().SetObject(c.Other).ToString() : null) ?? \"nothing\";",
+        "after a binary operator the ?? stays where it was (it applies to the whole concatenation)");
+    AssertContains(ncOut, "string d = a?.b?.t() ?? \"x\";", "a?.b?.t() is left alone");
+    AssertContains(ncOut, "string e = Find()?.t() ?? \"x\";", "call()?.t() is left alone");
+    AssertContains(ncOut, "string f = Find().t();", "call().t() is left alone (was rewritten to Find().\"…\")");
+
+    // 3. DidX: positional colour targets, default end mark, run-time verb, part.DidX subject.
+    const string didSrc = """
+        namespace XRL.World.Effects {
+          class Spored : Effect {
+            public override bool Apply(GameObject Object) {
+              DidX("are", "seeded with spores", "!", null, null, null, Object);
+              DidX("shudder", null, null, null, null, Object);
+              DidX("glow", "softly", null, null, "&G", Object);
+              DidX("wake", AlwaysVisible: true, UsePopup: true);
+              DidX("stir", ", then settle");
+              DidX("fall", "over", "!", "The wall");
+              return true;
+            }
+          }
+          static class Helper {
+            static void Tell(Who_Shapeshifting self, string verb, string displayUi) {
+              self.DidX(verb, displayUi, ColorAsGoodFor: self.ParentObject);
+              self.DidX(verb, "into the dark", "!");
+              self.DidX(verb);
+              self.DidX(Pick(), "x");
+            }
+          }
+        }
+        """;
+    var (didOut2, didN2) = GameTextCallSiteFixer.Fix(didSrc);
+    Assert(didN2 == 8, "DidX rewrites: " + didN2);
+    AssertContains(didOut2,
+        "\"=subject.Does:are= seeded with spores!\".StartReplace().SetSubject(Object).EmitMessage(ColorAsBadFor: Object);",
+        "7th positional DidX argument is ColorAsBadFor");
+    AssertContains(didOut2,
+        "\"=subject.Does:shudder=.\".StartReplace().SetSubject(Object).EmitMessage(ColorAsGoodFor: Object);",
+        "6th positional is ColorAsGoodFor; no EndMark means a full stop");
+    AssertContains(didOut2,
+        "\"=subject.Does:glow= softly.\".StartReplace().SetSubject(Object).EmitMessage('G');",
+        "an explicit Color wins over the colour target, as in the old method");
+    AssertContains(didOut2,
+        "\"=subject.Does:wake=.\".StartReplace().SetSubject(Object).EmitMessage(UsePopup: true, AlwaysVisible: true);",
+        "UsePopup / AlwaysVisible are carried to EmitMessage");
+    AssertContains(didOut2, "\"=subject.Does:stir=, then settle.\"", "no space before an Extra that opens with a comma");
+    AssertContains(didOut2, "DidX(\"fall\", \"over\", \"!\", \"The wall\");", "SubjectOverride has no template: left alone");
+    AssertContains(didOut2,
+        "(\"=subject.Does:\" + verb + \"=\" + (string.IsNullOrEmpty(displayUi) ? \"\" : \" \" + displayUi) + \".\").StartReplace().SetSubject(self.GetBasisGameObject()).EmitMessage(ColorAsGoodFor: self.ParentObject);",
+        "run-time verb and extra, named colour target, subject of part.DidX is the part's object");
+    AssertContains(didOut2,
+        "(\"=subject.Does:\" + verb + \"= into the dark!\").StartReplace().SetSubject(self.GetBasisGameObject()).EmitMessage();",
+        "run-time verb with literal extra and end mark");
+    AssertContains(didOut2,
+        "(\"=subject.Does:\" + verb + \"=.\").StartReplace().SetSubject(self.GetBasisGameObject()).EmitMessage();",
+        "run-time verb alone");
+    AssertContains(didOut2, "self.DidX(Pick(), \"x\");", "a verb that is not a string variable is left alone");
+
+    // A file with its own DidX helper: only the call through a receiver is the game's method.
+    const string ownDidX = """
+        static class Ext {
+          static void DidX(Who_Shapeshifting self, string verb, string displayUi) {
+            self.DidX(verb, displayUi, ColorAsGoodFor: self.ParentObject);
+          }
+          static void Use(Who_Shapeshifting self, string verb) { DidX(self, verb, "ui"); }
+        }
+        """;
+    var (ownOut, ownN) = GameTextCallSiteFixer.Fix(ownDidX);
+    Assert(ownN == 1, "own DidX helper: one rewrite, got " + ownN);
+    AssertContains(ownOut, "static void DidX(Who_Shapeshifting self, string verb, string displayUi) {", "helper declaration kept");
+    AssertContains(ownOut, "DidX(self, verb, \"ui\");", "call to the mod's own helper kept");
+    AssertContains(ownOut, ".SetSubject(self.GetBasisGameObject()).EmitMessage(ColorAsGoodFor: self.ParentObject);", "inner game call rewritten");
+
+    // 4. SerializationReader.ModVersions → Reader.Version (through the engine, so the wiring is covered too).
+    const string modVersionsSrc = """
+        class P : IPart {
+          public override void Read(GameObject Basis, SerializationReader Reader) {
+            var modVersion = Reader.ModVersions[Utils.ThisMod.ID];
+            var cyf = Reader.ModVersions["Kernelmethod_ChooseYourFighter"];
+            var byId = Reader.ModVersions[MOD_ID];
+            var plain = Reader.ModVersions[entry.ID];
+            if (!Reader.ModVersions.TryGetValue(MOD_ID, out Version version)) return;
+            bool has = Reader.ModVersions.ContainsKey(Utils.ThisMod.ID);
+            int n = Reader.ModVersions.Count;
+            var other = Table.ModVersions[key];
+          }
+        }
+        """;
+    var (mvOut, mvFixes) = engine.ApplyCuratedRules(modVersionsSrc, "P.cs");
+    AssertContains(mvOut, "var modVersion = Reader.Version[Utils.ThisMod];", "ModVersions[Mod.ID] → Version[Mod]");
+    AssertContains(mvOut, "var cyf = Reader.Version[\"Kernelmethod_ChooseYourFighter\"];", "ModVersions[\"id\"] → Version[\"id\"]");
+    AssertContains(mvOut, "var byId = Reader.Version[MOD_ID];", "ModVersions[idConst] → Version[idConst]");
+    AssertContains(mvOut, "var plain = Reader.Version[entry.ID];", "X.ID of something not plainly a ModInfo stays a string key");
+    AssertContains(mvOut, "if (!Reader.Version.TryGet(MOD_ID, out Version version)) return;", "TryGetValue → TryGet");
+    AssertContains(mvOut, "bool has = Reader.Version.TryGet(Utils.ThisMod, out _);", "ContainsKey → TryGet(mod, out _)");
+    AssertContains(mvOut, "int n = Reader.ModVersions.Count;", "other uses of the dictionary are left alone");
+    AssertContains(mvOut, "var other = Table.ModVersions[key];", "a ModVersions member of another type is left alone");
+    Assert(mvFixes.Any(f => f.RuleName == ModVersionsFixer.FixRuleName && f.Count == 4), "ModVersions indexer rule reported × 4");
+    Assert(mvFixes.Any(f => f.RuleName == ModVersionsFixer.FixRuleNameTryGet && f.Count == 2), "ModVersions TryGet rule reported × 2");
+    AssertContains(ModVersionsFixer.FixRuleName, "Version.Zero", "the rule name carries the behaviour change");
+    var mvLeft = engine.ScanRemainingHits(mvOut, "P.cs").Where(h => h.Member == ModVersionsFixer.HitMember).ToList();
+    Assert(mvLeft.Count == 1 && mvLeft[0].Text.Contains("ModVersions.Count", StringComparison.Ordinal),
+        "the unconverted ModVersions use is reported, once: " + mvLeft.Count);
+    Assert(ModVersionsFixer.Fix("class Q { void M(Other Reader) { var v = Reader.ModVersions[x.ID]; } }").IndexerEdits == 0,
+        "no SerializationReader declared: nothing is rewritten");
+
+    // 5. "Remaining" says what is really left: one entry per call although the rewrite moved the lines,
+    // advisory notes and pattern matches the compiler did not flag kept out of the count.
+    var before = string.Join("\n", new[]
+    {
+        "using System;",                           // 1
+        "",                                        // 2
+        "class C {",                               // 3
+        "  void M() {",                            // 4
+        "    a.poss(x);",                          // 5  warning, still there
+        "    E.AddAction(\"A\", \"a\", C);",       // 6  warning, rewritten
+        "    w.Is;",                               // 7  pattern match only
+        "    r.Old();",                            // 8  warning, no pattern, untouched
+        "  }",
+        "}",
+    });
+    var after = string.Join("\n", new[]
+    {
+        "using System;",
+        "using XRL.World.Text;",                   // inserted: every later line moves down by one
+        "",
+        "class C {",
+        "  void M() {",
+        "    a.poss(x);",                          // 6
+        "    E.AddAction(new InventoryAction { Name = \"A\" });",
+        "    w.Is;",                               // 8
+        "    r.Old();",                            // 9
+        "  }",
+        "}",
+    });
+    var reconciled = new FileScanResult
+    {
+        FilePath = "C.cs",
+        Changed = true,
+        RemainingHits =
+        {
+            new RemainingHit { Line = 6, Member = "XRL.World.GameObject.poss", IsObsoleteApiMatch = true },
+            new RemainingHit { Line = 8, Member = "XRL.World.GameObject.Is", IsObsoleteApiMatch = true },
+            new RemainingHit { Line = 5, Member = "PreferHarmonyPatch.Apply" },
+        },
+    };
+    Cs0618Resolver.ReconcileWithWarnings(reconciled, before, after, new List<Cs0618Warning>
+    {
+        new Cs0618Warning { Line = 5, ObsoleteSymbol = "GameObject.poss(string, bool)" },
+        new Cs0618Warning { Line = 6, ObsoleteSymbol = "IInventoryActionsEvent.AddAction(string, string, string)" },
+        new Cs0618Warning { Line = 8, ObsoleteSymbol = "Thing.Old()" },
+    });
+    Assert(reconciled.RemainingHits.Count(h => h.Member.EndsWith(".poss", StringComparison.Ordinal) ||
+                                               h.Member.StartsWith("GameObject.poss", StringComparison.Ordinal)) == 1,
+        "the poss call is listed once although its line moved");
+    Assert(!reconciled.RemainingHits.Any(h => h.Member.Contains("AddAction", StringComparison.Ordinal)),
+        "a warning whose line was rewritten is not left over");
+    Assert(reconciled.RemainingHits.Any(h => h.Member == "Thing.Old()" && h.Line == 8),
+        "a warning with no pattern on an untouched line is left over");
+    Assert(reconciled.RemainingHits.Single(h => h.Member.EndsWith(".Is", StringComparison.Ordinal)).Unconfirmed,
+        "a pattern match the compiler did not flag is marked unconfirmed");
+    var counted = new MigrationReport();
+    counted.FileResults.Add(reconciled);
+    Assert(counted.TotalRemainingHits == 4, "listed hits: " + counted.TotalRemainingHits);
+    Assert(counted.TotalOpenHits == 2, "really left: " + counted.TotalOpenHits);
+    Assert(counted.TotalAdvisoryHits == 1 && counted.TotalUnconfirmedHits == 1, "advisory / unconfirmed split");
+    Assert(counted.OpenHitsSummary() ==
+           "2 (not counted: 1 advisory override note(s), 1 pattern match(es) the compiler did not flag)",
+        "summary text: " + counted.OpenHitsSummary());
+    AssertContains(ReportWriter.ToMarkdown(counted), "hits needing review: **2**", "report header counts what is left");
+    AssertContains(ReportWriter.ToCompactAgentSummary(counted), "remaining=2 advisory=1 unconfirmed=1", "compact digest");
+
+    // An unchanged file: every warning the scan has no pattern for is still open.
+    var untouchedScan = new FileScanResult { FilePath = "C.cs" };
+    Cs0618Resolver.ReconcileWithWarnings(untouchedScan, before, before, new List<Cs0618Warning>
+    {
+        new Cs0618Warning { Line = 6, ObsoleteSymbol = "IInventoryActionsEvent.AddAction(string, string, string)" },
+    });
+    Assert(untouchedScan.RemainingHits.Count == 1, "unchanged file keeps its warning");
+}
+
+// 2026-11-27 — XDidY / XDidYToZ / DidXToY end in a full stop when the call gives no end mark
+// (Messaging.XDidY and XDidYToZ write EndMark ?? "."); an explicit "" still means no mark.
+{
+    const string endMarkSrc = """
+        class EndMarks : IPart {
+          void A(GameObject who, GameObject item) {
+            XDidY(who, "smirk");
+            XDidY(who, "slow", "down");
+            XDidY(who, "leap", "away", "!");
+            XDidY(who, "halt", "there", "");
+            XDidY(who, "wait", EndMark: null);
+            XDidYToZ(who, "drop", null, item);
+            XDidYToZ(who, "stare", "at", item, "blankly", "!");
+            DidXToY("deactivate", item);
+            DidXToY("hand", "to", item, "a note", "?");
+          }
+        }
+        """;
+    var (endOut, endN) = GameTextCallSiteFixer.Fix(endMarkSrc);
+    Assert(endN == 9, "end mark rewrites: " + endN);
+    AssertContains(endOut, "\"=subject.Does:smirk=.\".StartReplace().SetSubject(who).EmitMessage();", "XDidY, verb only");
+    AssertContains(endOut, "\"=subject.Does:slow= down.\".StartReplace()", "XDidY with Extra, no EndMark");
+    AssertContains(endOut, "\"=subject.Does:leap= away!\".StartReplace()", "XDidY keeps a given EndMark");
+    AssertContains(endOut, "\"=subject.Does:halt= there\".StartReplace()", "XDidY with EndMark \"\" gets no mark");
+    AssertContains(endOut, "\"=subject.Does:wait=.\".StartReplace()", "XDidY with EndMark: null");
+    AssertContains(endOut,
+        "\"=subject.Does:drop= =object.the.name=.\".StartReplace().SetSubject(who).SetObject(item).EmitMessage();",
+        "XDidYToZ without EndMark");
+    AssertContains(endOut, "\"=subject.Does:stare= at =object.the.name= blankly!\".StartReplace()", "XDidYToZ keeps a given EndMark");
+    AssertContains(endOut,
+        "\"=subject.Does:deactivate= =object.the.name=.\".StartReplace().SetSubject(ParentObject).SetObject(item).EmitMessage();",
+        "DidXToY without EndMark");
+    AssertContains(endOut, "\"=subject.Does:hand= to =object.the.name= a note?\".StartReplace()", "DidXToY keeps a given EndMark");
 }
 
 // SteamInstall — registry + libraryfolders autodetection; truncated log paths resolve there

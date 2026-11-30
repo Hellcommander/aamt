@@ -157,7 +157,8 @@ int RunMigrate(string[] a)
     Console.WriteLine($"Files scanned:            {report.FilesScanned}");
     Console.WriteLine($"Files needing attention:  {report.FileResults.Count}");
     Console.WriteLine($"Auto-fix rewrites:        {report.TotalAutoFixes}");
-    Console.WriteLine($"Remaining manual hits:    {report.TotalRemainingHits}");
+    // Advisory override notes are listed in the report but are not obsolete calls left to migrate.
+    Console.WriteLine($"Remaining manual hits:    {report.OpenHitsSummary()}");
     Console.WriteLine($"Report written to:        {reportPath}");
 
     return 0;

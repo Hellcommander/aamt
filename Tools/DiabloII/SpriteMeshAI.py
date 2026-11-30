@@ -81,13 +81,31 @@ def generate(image, resolution=256, device=None):
         sys.path.insert(0, repo)
     from tsr.system import TSR
     device = device or ('cuda:0' if torch.cuda.is_available() else 'cpu')
-    model = TSR.from_pretrained('stabilityai/TripoSR', config_name='config.yaml', weight_name='model.ckpt')
-    model.renderer.set_chunk_size(8192)
-    model.to(device)
-    with torch.no_grad():
-        codes = model([image], device=device)
-        meshes = model.extract_mesh(codes, True, resolution=resolution)
+    import contextlib
+    with _gpu_hub().gpu_job('SpriteMeshAI TripoSR') if device.startswith('cuda') else contextlib.nullcontext():
+        model = TSR.from_pretrained('stabilityai/TripoSR', config_name='config.yaml', weight_name='model.ckpt')
+        model.renderer.set_chunk_size(8192)
+        model.to(device)
+        with torch.no_grad():
+            codes = model([image], device=device)
+            meshes = model.extract_mesh(codes, True, resolution=resolution)
+        del model, codes
+        if device.startswith('cuda'):
+            torch.cuda.empty_cache()
     return meshes[0]
+
+
+def _gpu_hub():
+    """The toolkit GPU hub (Tools\\Common\\gpu_hub.py, stdlib only): one CUDA job at a time, the game included."""
+    hub = sys.modules.get('gpu_hub')
+    if hub is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            'gpu_hub', os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'Common', 'gpu_hub.py'))
+        hub = importlib.util.module_from_spec(spec)
+        sys.modules['gpu_hub'] = hub
+        spec.loader.exec_module(hub)
+    return hub
 
 
 def preview(mesh, path, size=420):

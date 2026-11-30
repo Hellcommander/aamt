@@ -50,6 +50,16 @@ def stock_block(mod_js, skills, descs):
     by_desc = {}
     for d in descs:
         by_desc.setdefault(d['skilldesc'].lower(), d)
+    # Every tree skill of the slots' classes too (2026-11-27): some mods pass slots through helpers
+    # (Wild Spirits' boon(n, name, spirit, slot, ...)) the pattern above misses, and conversions
+    # rename stock skills (Reimagined: Cycle of Life -> CoL), so placeOnTree needs the stock cell
+    # of any skill a mod may name.
+    classes = {by_skill[s.lower()]['charclass'] for s in slots if s.lower() in by_skill and by_skill[s.lower()].get('charclass')}
+    for r in skills:
+        if r.get('charclass') in classes and r['skill'] not in slots:
+            d = by_desc.get(r.get('skilldesc', '').lower())
+            if d and d.get('SkillPage') in ('1', '2', '3') and d.get('SkillRow') and d.get('SkillColumn'):
+                slots.append(r['skill'])
     lines = []
     for name in slots:
         r = by_skill.get(name.lower())

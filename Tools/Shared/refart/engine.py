@@ -127,6 +127,8 @@ def ensure_kontext_config() -> None:
 
 # ------------------------------------------------------------------ SDXL family
 
+NO_IP = os.environ.get("REFART_NO_IPADAPTER") == "1"
+
 def _sdxl(kind: str):
     """kind: 'plain' | 'control' | 'inpaint' (all with IP-Adapter Plus loaded)."""
     global _pipe, _pipe_kind
@@ -148,7 +150,10 @@ def _sdxl(kind: str):
         else:
             from diffusers import StableDiffusionXLControlNetUnionInpaintPipeline as P
         pipe = P.from_pretrained(SDXL, controlnet=cn, **common)
-    pipe.load_ip_adapter(IP_REPO, subfolder=IP_SUB, weight_name=IP_WEIGHT, image_encoder_folder=IP_ENCODER)
+    # REFART_NO_IPADAPTER=1 (inpaint only): skip IP-Adapter Plus and its ~1.2 GB image encoder, for when the hub's
+    # VRAM cap is below UNet + ControlNet + encoder (2026-11-26: OOM with the desktop holding 1.7 GB).
+    if not (kind == "inpaint" and NO_IP):
+        pipe.load_ip_adapter(IP_REPO, subfolder=IP_SUB, weight_name=IP_WEIGHT, image_encoder_folder=IP_ENCODER)
     pipe.enable_model_cpu_offload()
     if hasattr(pipe, "enable_vae_tiling"):
         pipe.enable_vae_tiling()
@@ -163,6 +168,50 @@ def _fit(w: int, h: int, side: int = 1024) -> Tuple[int, int]:
     """SDXL-friendly size near `side` megapixels with the same aspect, multiples of 64."""
     s = (side * side / (w * h)) ** 0.5
     return max(512, int(round(w * s / 64)) * 64), max(512, int(round(h * s / 64)) * 64)
+
+
+CHUNK = 75  # CLIP reads 77 tokens: BOS + 75 + EOS
+
+
+def _chunks(tok, text: str) -> List[List[int]]:
+    ids = tok(text or "", add_special_tokens=False, truncation=False).input_ids
+    return [ids[i:i + CHUNK] for i in range(0, len(ids), CHUNK)] or [[]]
+
+
+def _encode_chunks(pipe, chunks1: List[List[int]], chunks2: List[List[int]], dev):
+    """Penultimate hidden states of both SDXL text encoders per 77-token window, joined along the sequence;
+    the pooled embedding comes from the first window (as A1111/Forge do)."""
+    feats, pooled = [], None
+    for c1, c2 in zip(chunks1, chunks2):
+        per = []
+        for tok, enc, c in ((pipe.tokenizer, pipe.text_encoder, c1), (pipe.tokenizer_2, pipe.text_encoder_2, c2)):
+            pad = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
+            ids = [tok.bos_token_id] + c + [tok.eos_token_id]
+            ids = ids + [pad] * (CHUNK + 2 - len(ids))
+            o = enc(torch.tensor([ids], device=dev), output_hidden_states=True)
+            per.append(o.hidden_states[-2])
+            if enc is pipe.text_encoder_2 and pooled is None:
+                pooled = o[0]
+        feats.append(torch.cat(per, dim=-1))
+    return torch.cat(feats, dim=1), pooled
+
+
+def _long_prompt_kw(pipe, prompt: str, negative: str) -> dict:
+    """SDXL embeddings for prompts past 75 tokens, in 75-token windows (REFART long prompts, 2026-11-26);
+    {} when both fit, so short prompts take diffusers' own path unchanged."""
+    p1, p2 = _chunks(pipe.tokenizer, prompt), _chunks(pipe.tokenizer_2, prompt)
+    n1, n2 = _chunks(pipe.tokenizer, negative), _chunks(pipe.tokenizer_2, negative)
+    n = max(len(p1), len(p2), len(n1), len(n2))
+    if n == 1:
+        return {}
+    fill = lambda c: c + [[]] * (n - len(c))  # noqa: E731  pad with empty windows so both sides line up
+    dev = pipe._execution_device
+    with torch.no_grad():
+        pe, pp = _encode_chunks(pipe, fill(p1), fill(p2), dev)
+        ne, npool = _encode_chunks(pipe, fill(n1), fill(n2), dev)
+    log(f"long prompt: {n} windows of {CHUNK} tokens")
+    return dict(prompt_embeds=pe.to(F16), pooled_prompt_embeds=pp.to(F16),
+                negative_prompt_embeds=ne.to(F16), negative_pooled_prompt_embeds=npool.to(F16))
 
 
 def _control_image(img: Image.Image, mode: str) -> Image.Image:
@@ -191,6 +240,9 @@ def generate(prompt: str, out: Path, refs: Sequence[Path] = (), ref_scale: float
         kw.update(control_image=[_control_image(c, control_mode)], control_mode=[MODES[control_mode]],
                   controlnet_conditioning_scale=control_scale)
     with gpu(f"generate {out.name}"):
+        long_kw = _long_prompt_kw(pipe, prompt, negative)
+        if long_kw:
+            kw.pop("prompt"); kw.pop("negative_prompt"); kw.update(long_kw)
         img = pipe(**kw).images[0]
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(out)
@@ -211,12 +263,16 @@ def inpaint(image: Path, mask: Path, prompt: str, out: Path, refs: Sequence[Path
     masked = Image.composite(Image.new("RGB", (w, h), (0, 0, 0)), s, mm)
     ref_imgs = [Image.open(r).convert("RGB") for r in refs] or [src]
     pipe = _sdxl("inpaint")
-    pipe.set_ip_adapter_scale(ref_scale)
+    ipkw = {} if NO_IP else {"ip_adapter_image": ref_imgs[0]}
+    if not NO_IP:
+        pipe.set_ip_adapter_scale(ref_scale)
     with gpu(f"inpaint {out.name}"):
-        img = pipe(prompt=prompt, negative_prompt=negative or None, image=s, mask_image=mm,
+        long_kw = _long_prompt_kw(pipe, prompt, negative)
+        text_kw = long_kw or dict(prompt=prompt, negative_prompt=negative or None)
+        img = pipe(**text_kw, image=s, mask_image=mm,
                    control_image=[masked], control_mode=[MODES["repaint"]], strength=strength,
                    width=w, height=h, num_inference_steps=steps, guidance_scale=guidance,
-                   ip_adapter_image=ref_imgs[0], generator=torch.Generator("cpu").manual_seed(seed)).images[0]
+                   generator=torch.Generator("cpu").manual_seed(seed), **ipkw).images[0]
     img = img.resize(src.size, Image.LANCZOS)
     soft = m.filter(ImageFilter.GaussianBlur(blur)) if blur else m
     res = Image.composite(img, src, soft)
@@ -279,6 +335,9 @@ def _kontext():
     pipe = FluxKontextPipeline.from_pretrained(SCHNELL, transformer=tr, scheduler=sched, torch_dtype=torch.bfloat16)
     pipe.vae.to(torch.float32)
     _fp32_vae(pipe.vae)
+    # 2026-11-27: tiled VAE decode. With desktop apps holding ~1.3-2 GB the hub's VRAM cap left no room for
+    # the fp32 decode at ~1 MP (OOM on a 510 MB block); tiles keep the decode small.
+    pipe.vae.enable_tiling()
     if dtype == F16:
         _fp16_clamp(pipe.transformer)
     _pipe, _pipe_kind = pipe, "kontext"
@@ -318,7 +377,8 @@ def edit(image: Path, instruction: str, out: Path, steps: int = 24, guidance: fl
         try:
             # Keep the input's framing (Kontext would snap to its own aspect list and shift the figure), so
             # pixels in the edit line up with the source: ~1 MP, sides multiples of 16.
-            k = (1024 * 1024 / (src.width * src.height)) ** 0.5
+            # REFART_EDIT_MP (default 1.0) shrinks the edit when the card is short of free VRAM (2026-11-27)
+            k = (float(os.environ.get("REFART_EDIT_MP", "1.0")) * 1024 * 1024 / (src.width * src.height)) ** 0.5
             w16, h16 = max(16, round(src.width * k / 16) * 16), max(16, round(src.height * k / 16) * 16)
             img = pipe(image=src.resize((w16, h16), Image.LANCZOS), width=w16, height=h16, max_area=w16 * h16, _auto_resize=False,
                        prompt_embeds=pe.to(DEV, dtype), pooled_prompt_embeds=ppe.to(DEV, dtype),

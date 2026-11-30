@@ -36,3 +36,6 @@ GpuLostError = _mod.GpuLostError
 check_gpu = _mod.check_gpu
 gpu_present = _mod.gpu_present
 GPU_LOST_FILE = _mod.GPU_LOST_FILE
+hold_for_game = _mod.hold_for_game
+gpu_job = _mod.gpu_job
+running_games = _mod.running_games

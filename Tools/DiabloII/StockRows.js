@@ -22,7 +22,7 @@
 let stockSet = 'main';
 const STOCK_KEY_FILES = {
   skill: 'skills', skilldesc: 'skilldesc', Missile: 'missiles', state: 'states', 'pet type': 'pettype',
-  Id: 'monstats', Sound: 'sounds', Code: 'itemtypes', code: 'weapons',
+  Id: 'monstats', Sound: 'sounds', Code: 'itemtypes', code: 'weapons', overlay: 'overlay',
 };
 const stockIndex = {};
 function stockRow(tsv, col, name, file, set) {

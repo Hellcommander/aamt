@@ -37,18 +37,33 @@ What the fields mean, as far as it is known:
   CParticleEffect                 f1 the per-platform CLayerGraphCompileCache objects, f3 the attribute list
   CLayerGraphCompileCache         f0 platform name (PC, Switch, PS4, PS5); the objects of that
                                   platform's copy follow it, up to the next one (platform_range)
-  CLayerCompileCache              one layer: f20 name, f17 parent layer, f9 its scripts
+  CLayerGraphCompileCache_LayerSlot / _EventSlot
+                                  the graph (in CLayerGraphCompileCache f3 layer slots, f4 event
+                                  slots): a layer slot's f0 is its layer object, f1 the event slots
+                                  that spawn it, f2 the event slots it emits; an event slot's f1 is
+                                  the layer slot that emits it (absent = 0; -1 for slot 0, the
+                                  effect start). Holds in all 8,820 graphs of the game.
+  CLayerCompileCache              one layer: f20 name, f2 its stream fields, f8 renderers, f7
+                                  samplers, f9 scripts, f16 = OR of (1 << kind) of its scripts
+                                  (every layer), f17 a flag mask (not a parent; the parent comes
+                                  from the graph)
   CLayerCompileCacheField         one field of a layer's particle stream (the layer's f2 lists them):
-                                  f0 0x80000000 + a running number, f1 type (31 float, 33 float3,
-                                  34 float4, 25 int, 5, 1 ...), f2 size in bytes. Field names are
-                                  not in the file; scripts load and store fields by slot ("0", "A",
-                                  "1F" in f5), so what a stored value means (colour, velocity ...)
-                                  is not known yet (2026-11-16)
-  CLayerCompileCacheRenderer      f1 particle input objects, f2 property objects, f4 material (.pkma)
+                                  f0 0x80000000 + field id: 0-6 built in (0 lifeRatio, 1 invLife,
+                                  2 killed, 4 SelfID, 5 ParentID, 6 random seed), a script's
+                                  numbered external N (hex, "0", "A", "1F" in f5) is field 7+N
+                                  (all 135,931 uses checked, types agree); f1 type = VM operand type
+                                  - 1 (31 float, 33 float3, 34 float4, 25 int, 1 bool ...), f2 size
+  CLayerCompileCacheRenderer      f0 kind (0 billboard, 1 ribbon, 2 mesh, 3 triangle, 4 decal,
+                                  5 light, 6 sound), f1 particle input objects, f2 property objects,
+                                  f4 material (.pkma)
   CLayerCompileCacheRendererParticleInput
-                                  the stream inputs a renderer reads: f0 a running number from 100,
-                                  f2 the CLayerCompileCacheField object, f3 its type (as field f1);
-                                  f1 not understood
+                                  a stream field a renderer reads: f1 the index into its layer's
+                                  field list (all 70,651 checked, types agree), f3 the type; f0 the
+                                  role, 100 and up the material's named inputs with f2 their name
+                                  ("Color.Color", "GradientRemap.GradientCursor" ...), below 100
+                                  built in (0 position, 1 size, 2 enabled, 4 axis, 6 rotation ...)
+  (2026-11-29: layer slots, f16/f17, input f1/f2/f0, field ids and script kinds from a study by
+  another session over all 2,206 files, rechecked here on the extracted game files.)
   CLayerCompileCacheRendererProperty
                                   f0 name ("Blend.TextureBase", "General.Mesh", "Transparent.Type" ...),
                                   f1 type code (3 int, 7 float, 14 path, ...), f2 four 32-bit values,
@@ -56,7 +71,9 @@ What the fields mean, as far as it is known:
   CParticleNodeSamplerData_Curve  f17 key times (in order), f18 key values (the same number per key),
                                   f19 tangents (two per value)
   CParticleAttributeDeclaration   f0 name, f14 default value, f44 maximum
-  CCompilerBlobCache              one compiled script ("CPU/CPU_VM" in f0). f1 a small number (1-5).
+  CCompilerBlobCache              one compiled script ("CPU/CPU_VM" in f0). f1 its kind (absent = 0):
+                                  0 spawn, 4 update, 5 the update's second compile (always paired
+                                  with 4), 3 an extra stage, 1/2 rare; not its place in the layer.
                                   f5 the externals the script loads and stores (string indices, -1 = none);
                                   f4 one record of five words per external: 0, type (operand type
                                   minus 1: 1F float, 21 float3, 22 float4, 19 int, 1 bool, -1 a context),
@@ -80,6 +97,7 @@ usage:
   PopcornBaked.py props <file> [--platform PC]          renderers and their properties
   PopcornBaked.py code <file>                           compiled scripts: names, constants, bytecode size
   PopcornBaked.py dis <file> [object number ...]        compiled scripts as readable instructions
+  PopcornBaked.py asm <file> <object> <listing> --out <file>   a script from edited listing text
   PopcornBaked.py diff <old file> <new file>            what changed, by object and field
   PopcornBaked.py check <file or folder> ...            consistency checks (run them on an edited file)
   PopcornBaked.py roundtrip <file or folder> ... [--check]
@@ -245,6 +263,18 @@ class Obj:
         vm = _vm()
         prog = self.program()
         return vm.listing(vm.decode(prog['code']), prog['constants'], self.names(), self.functions())
+
+    def assemble(self, text):
+        """For a CCompilerBlobCache: replaces its bytecode with listing text (as disassemble() and
+        `dis` print it, edited). Externals and functions must be ones the script already has;
+        constants are referred to by index, or written as values (f1(2.5), f3(1, 0, 0)), which
+        reuses an equal constant or adds one. Header counts are recomputed."""
+        vm = _vm()
+        prog = self.program()
+        constants = list(prog['constants'])
+        prog['code'] = vm.encode(vm.assemble(text, self.names(), self.functions(), constants))
+        prog['constants'] = constants
+        self.set_program(prog)
 
     def encode(self):
         if self.fields is None:
@@ -679,6 +709,11 @@ def main(argv=None):
     p = sub.add_parser('dis')
     p.add_argument('file')
     p.add_argument('objects', nargs='*', type=int)
+    p = sub.add_parser('asm', help='replace a script with edited listing text')
+    p.add_argument('file')
+    p.add_argument('object', type=int, help='the CCompilerBlobCache object number (as dis shows it)')
+    p.add_argument('listing', help='a text file in the dis format')
+    p.add_argument('--out', required=True, help='where to write the changed .particles file')
     p = sub.add_parser('diff')
     p.add_argument('old')
     p.add_argument('new')
@@ -722,6 +757,28 @@ def main(argv=None):
                 continue
             print('\n'.join('    ' + line for line in text.split('\n')))
         return status
+    elif args.cmd == 'asm':
+        baked = load(args.file)
+        o = baked.obj(args.object)
+        if o is None or o.cls_name != 'CCompilerBlobCache':
+            print('object %d is not a compiled script' % args.object)
+            return 2
+        with open(args.listing, encoding='utf-8') as f:
+            text = f.read()
+        before = o.program()['header'][0]
+        try:
+            o.assemble(text)
+        except ValueError as e:
+            print('not assembled: %s' % e)
+            return 1
+        data = baked.encode()
+        problems = Baked(data).validate()
+        if problems:
+            print('not written, the result fails its checks:\n' + '\n'.join('   ' + p for p in problems))
+            return 1
+        with open(args.out, 'wb') as f:
+            f.write(data)
+        print('#%d: %d -> %d instructions; written %s' % (args.object, before, o.program()['header'][0], args.out))
     elif args.cmd == 'diff':
         lines = diff(load(args.old), load(args.new))
         print('\n'.join(lines) if lines else 'no differences')

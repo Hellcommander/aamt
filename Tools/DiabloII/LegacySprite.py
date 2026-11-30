@@ -420,18 +420,21 @@ def encode(directions, origin, palette=None):
 LAYER_NAMES = ['hd', 'tr', 'lg', 'ra', 'la', 'rh', 'lh', 'sh', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8']
 
 
-def encode_cof(frames, directions, box, speed=256, layers=('tr',), triggers=None, weapon='hth'):
+def encode_cof(frames, directions, box, speed=256, layers=('tr',), triggers=None, weapon='hth', trans=None):
     """An animation descriptor (.cof) for layers that are all drawn in every frame.
 
     box: (xmin, ymin, xmax, ymax) of the sprite around the unit's standing point; speed: 256 is
     one frame per game frame (25 a second). triggers: {frame: 1..4}: 1 marks the frame an attack
-    hits on, 2 a missile is released, 3 a sound, 4 a skill takes effect.
+    hits on, 2 a missile is released, 3 a sound, 4 a skill takes effect. trans: None (solid) or the
+    layers' draw effect: 0-2 see-through (2026-11-26: 1 = half, the 50% table), 3 the additive glow the
+    Gloam's own COF uses.
     """
     out = bytearray(struct.pack('<4B4B', len(layers), frames, directions, 20, 0, 0, 0, 0))
     out += struct.pack('<4i', box[0], box[2], box[1], box[3])
     out += struct.pack('<HH', speed, 0)
     for name in layers:
-        out += struct.pack('<5B4s', LAYER_NAMES.index(name), 1, 1, 0, 0, weapon.encode('ascii'))
+        see_through, effect = (0, 0) if trans is None else (1, int(trans))
+        out += struct.pack('<5B4s', LAYER_NAMES.index(name), 1, 1, see_through, effect, weapon.encode('ascii'))
     marks = bytearray(frames)
     for frame, kind in (triggers or {}).items():
         marks[int(frame)] = kind

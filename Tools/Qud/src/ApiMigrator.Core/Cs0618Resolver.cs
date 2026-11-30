@@ -154,6 +154,8 @@ public static class Cs0618Resolver
             FilesScanned = result.AffectedFiles.Count,
         };
 
+        // Text of each processed file before this run, for recounting after a guard put a file back.
+        var originals = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in result.AffectedFiles)
         {
             string original;
@@ -203,56 +205,40 @@ public static class Cs0618Resolver
                     scan.Changed = false;
                     scan.NewContent = null;
                     scan.AppliedFixes = new List<AppliedFix>();
-                    continue;
+                    // The file stays as it was, so what is left is what the unchanged file holds.
+                    scan.RemainingHits = engine.ScanRemainingHits(original, file);
                 }
-                try
+                else
                 {
-                    if (options.Backup)
+                    try
                     {
-                        var bak = file + ".bak";
-                        if (!File.Exists(bak))
+                        if (options.Backup)
                         {
-                            try { File.Copy(file, bak); }
-                            catch (UnauthorizedAccessException)
+                            var bak = file + ".bak";
+                            if (!File.Exists(bak))
                             {
-                                result.Notes.Add($"WARNING: no .bak for {file}");
+                                try { File.Copy(file, bak); }
+                                catch (UnauthorizedAccessException)
+                                {
+                                    result.Notes.Add($"WARNING: no .bak for {file}");
+                                }
                             }
                         }
+                        WorkshopWrite.WriteAllText(file, working);
+                        onLog?.Invoke($"Wrote {file} ({fixes.Sum(f => f.Count)} auto-fix(es)).");
                     }
-                    WorkshopWrite.WriteAllText(file, working);
-                    onLog?.Invoke($"Wrote {file} ({fixes.Sum(f => f.Count)} auto-fix(es)).");
-                }
-                catch (Exception ex)
-                {
-                    result.Notes.Add($"ERROR writing {file}: {ex.Message}");
-                    scan.Changed = false;
-                    scan.NewContent = null;
+                    catch (Exception ex)
+                    {
+                        result.Notes.Add($"ERROR writing {file}: {ex.Message}");
+                        scan.Changed = false;
+                        scan.NewContent = null;
+                        scan.RemainingHits = engine.ScanRemainingHits(original, file);
+                    }
                 }
             }
 
-            // Annotate unmatched CS0618 symbols (no curated rule hit this file)
-            foreach (var w in fileWarnings)
-            {
-                var stillOnLine = remaining.Any(h => Math.Abs(h.Line - w.Line) <= 1)
-                    || (!changed && working.Contains(MemberToken(w.ObsoleteSymbol), StringComparison.Ordinal));
-                if (stillOnLine || fixes.Count == 0)
-                {
-                    // Ensure the warning appears in remaining if dump didn't catch it
-                    if (!remaining.Any(h => h.Line == w.Line && h.Member.Contains(MemberToken(w.ObsoleteSymbol), StringComparison.OrdinalIgnoreCase)))
-                    {
-                        scan.RemainingHits.Add(new RemainingHit
-                        {
-                            Line = w.Line,
-                            Member = w.ObsoleteSymbol,
-                            Message = string.IsNullOrEmpty(w.ObsoleteMessage)
-                                ? "CS0618 (no replacement message)"
-                                : w.ObsoleteMessage,
-                            NeedsManual = true,
-                            Text = w.Raw,
-                        });
-                    }
-                }
-            }
+            originals[file] = original;
+            ReconcileWithWarnings(scan, original, scan.Changed ? working : original, fileWarnings);
         }
 
         if (compileGuard != null)
@@ -266,19 +252,166 @@ public static class Cs0618Resolver
                     fileResult.Changed = false;
                     fileResult.NewContent = null;
                     fileResult.AppliedFixes = new List<AppliedFix>();
+                    // Back to the original text: count what that holds, not what the rewrite would have left.
+                    if (originals.TryGetValue(fileResult.FilePath, out var restoredText))
+                    {
+                        fileResult.RemainingHits = engine.ScanRemainingHits(restoredText, fileResult.FilePath);
+                        ReconcileWithWarnings(fileResult, restoredText, restoredText, result.Warnings
+                            .Where(w => string.Equals(NormalizePath(w.FilePath), NormalizePath(fileResult.FilePath), StringComparison.OrdinalIgnoreCase))
+                            .ToList());
+                    }
                 }
                 result.Notes.Add($"GUARD: restored {outcome.RevertedFiles.Count} file(s) in {outcome.ModFolder}: the rewrite added compile error(s): " +
                     string.Join(" | ", outcome.NewErrors.Take(5)));
             }
         }
 
+        // The compiler has the last word on what is left: when this run compiled the mod and then wrote to
+        // it, compile once more and count the CS0618 warnings again.
+        migration.Cs0618Before = result.Warnings.Count;
+        if (options.Apply && options.Compile && !string.IsNullOrWhiteSpace(options.ModFolder) &&
+            migration.FileResults.Any(f => f.Changed))
+        {
+            try
+            {
+                var recompiled = ModCompiler.CompileAgainstManaged(
+                    options.ModFolder!, options.ManagedDir, null, null, CompileGuard.OtherModAssemblies(options.ModFolder!));
+                migration.Cs0618After = Cs0618Parser.Parse(recompiled.Output)
+                    .Select(w => (Warning: w, Resolved: ResolveFilePath(w.FilePath, modFolder)))
+                    .Where(x => x.Resolved != null &&
+                                (scopeRoot == null || Path.GetFullPath(x.Resolved).StartsWith(scopeRoot, StringComparison.OrdinalIgnoreCase)))
+                    .Select(x => $"{NormalizePath(Path.GetFullPath(x.Resolved!))}|{x.Warning.Line}|{x.Warning.Column}|{x.Warning.ObsoleteSymbol}")
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Count();
+            }
+            catch (Exception ex)
+            {
+                result.Notes.Add($"Could not compile again to count the CS0618 warnings left: {ex.Message}");
+            }
+        }
+
         result.Migration = migration;
         onLog?.Invoke(
-            $"Migrator: {migration.TotalAutoFixes} auto-fix(es), " +
-            $"{migration.TotalRemainingHits} remaining hit(s) across {migration.FileResults.Count} file(s). " +
-            $"Mode={(options.Apply ? "APPLY" : "DRY-RUN")}.");
+            $"Migrator: {migration.TotalAutoFixes} auto-fix(es); left to migrate: {migration.OpenHitsSummary()} " +
+            $"across {migration.FileResults.Count} file(s). Mode={(options.Apply ? "APPLY" : "DRY-RUN")}.");
+        if (migration.Cs0618After is int leftAfter)
+        {
+            onLog?.Invoke(
+                $"Compiled again after the apply: {leftAfter} CS0618 warning(s) left ({migration.Cs0618Before} before)." +
+                (leftAfter != migration.TotalOpenHits
+                    ? " This differs from the count above; the compiler's number is the one to trust."
+                    : ""));
+        }
         return result;
     }
+
+    /// <summary>
+    /// Brings the pattern scan of one file in line with the compiler's CS0618 warnings for it, so that
+    /// <see cref="FileScanResult.RemainingHits"/> says what is really left:
+    /// a call the scan and the compiler both report is listed once; a pattern match the compiler did not
+    /// warn about is marked <see cref="RemainingHit.Unconfirmed"/>; a warning with no pattern is added
+    /// unless a rule rewrote its line.
+    /// The compiler's line numbers are those of <paramref name="original"/>; the scan ran on
+    /// <paramref name="current"/>, where an inserted "using" (or a removed local) has moved every later line.
+    /// Before 2026-11-27 the two were compared as they stood: a fixed-up file listed the same call twice
+    /// (pattern hit on line 330, warning on line 329).
+    /// </summary>
+    public static void ReconcileWithWarnings(
+        FileScanResult scan, string original, string current, List<Cs0618Warning> fileWarnings)
+    {
+        var rewritten = !string.Equals(original, current, StringComparison.Ordinal);
+        var (originalLineOf, untouched) = MapLines(original, current);
+        int OriginalLine(int line) =>
+            line > 0 && line < originalLineOf.Length && originalLineOf[line] > 0 ? originalLineOf[line] : line;
+        bool Covers(RemainingHit h, Cs0618Warning w) =>
+            string.Equals(MemberLeaf(h.Member), MemberToken(w.ObsoleteSymbol), StringComparison.Ordinal) &&
+            Math.Abs(OriginalLine(h.Line) - w.Line) <= 1;
+
+        var listed = scan.RemainingHits.ToList();
+        foreach (var h in listed)
+            h.Unconfirmed = h.IsObsoleteApiMatch && !fileWarnings.Any(w => Covers(h, w));
+
+        foreach (var w in fileWarnings)
+        {
+            if (listed.Any(h => Covers(h, w)))
+                continue;
+            // No pattern for this member: the call is still there unless a rule rewrote its line.
+            if (rewritten && !untouched.Contains(w.Line))
+                continue;
+            scan.RemainingHits.Add(new RemainingHit
+            {
+                Line = w.Line,
+                Member = w.ObsoleteSymbol,
+                Message = string.IsNullOrEmpty(w.ObsoleteMessage)
+                    ? "CS0618 (no replacement message)"
+                    : w.ObsoleteMessage,
+                NeedsManual = true,
+                Text = w.Raw,
+            });
+        }
+    }
+
+    /// <summary>
+    /// For every line of <paramref name="current"/> (1-based index) the line of <paramref name="original"/>
+    /// it came from, 0 for an inserted line; and the original lines that are still there unchanged.
+    /// Lines are paired in order; on a mismatch a short look-ahead decides between "inserted", "removed"
+    /// and "changed in place", which is all a rewrite of single calls plus a using line produces.
+    /// </summary>
+    public static (int[] OriginalLineOf, HashSet<int> Untouched) MapLines(string original, string current)
+    {
+        var o = SplitLines(original);
+        var c = SplitLines(current);
+        var map = new int[c.Length + 2];
+        var untouched = new HashSet<int>();
+        const int lookAhead = 12;
+        int i = 0, j = 0;
+        while (i < o.Length && j < c.Length)
+        {
+            if (o[i] == c[j])
+            {
+                map[j + 1] = i + 1;
+                untouched.Add(i + 1);
+                i++;
+                j++;
+                continue;
+            }
+            var inserted = IndexAhead(c, j + 1, o[i], lookAhead);
+            if (inserted >= 0)
+            {
+                j = inserted; // c[j..inserted) are new lines
+                continue;
+            }
+            var removed = IndexAhead(o, i + 1, c[j], lookAhead);
+            if (removed >= 0)
+            {
+                i = removed; // o[i..removed) are gone
+                continue;
+            }
+            map[j + 1] = i + 1; // the same line, rewritten
+            i++;
+            j++;
+        }
+        return (map, untouched);
+    }
+
+    private static string[] SplitLines(string text) =>
+        text.Replace("\r\n", "\n").Split('\n');
+
+    private static int IndexAhead(string[] lines, int from, string wanted, int max)
+    {
+        // A blank line or a lone brace matches almost anywhere; such a line is never used to resynchronise.
+        if (wanted.Trim().Length < 2)
+            return -1;
+        for (var k = from; k < lines.Length && k < from + max; k++)
+        {
+            if (lines[k] == wanted)
+                return k;
+        }
+        return -1;
+    }
+
+    /// <summary>"XRL.World.GameObject.poss" / "GameObject.poss(string, bool)" → "poss".</summary>
+    private static string MemberLeaf(string member) => MemberToken(member);
 
     private static string ShortSymbol(string symbol)
     {

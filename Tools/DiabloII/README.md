@@ -596,10 +596,12 @@ python MeshImport.py build spec.json --game <D2R> --out <mod folder>
   and `own_animations` extends the variant's skeleton the same way). Stock clips have no track
   for it, so it holds its bind pose on its parent until a clip poses it.
 - **Surface maps**: the game's normal map keeps x in alpha and y in green (red full, blue
-  empty, z worked out), with green running down the picture; its ORM map has occlusion in red
+  empty, z worked out), with green pointing up the picture; its ORM map has occlusion in red
   and roughness in green (blue is empty in the creature maps looked at). A `.glb`'s own normal,
   metallic-roughness and occlusion pictures are converted to that, as are `"normal"` / `"orm"`
-  pictures in the usual layouts (`"normal_green": "down"` for a DirectX-style map).
+  pictures in the usual layouts (`"normal_green": "down"` for a DirectX-style map, which is
+  flipped; a green-up map from glTF or Blender is kept). Until 2026-11-26 the importer flipped
+  the wrong one: bodies imported before then have upside-down relief until imported again.
   `"normal": "from_albedo"` guesses relief from the colour picture when there is no map.
 - **LODs**: with the `meshlib` package (pip; non-commercial licence, see `THIRD_PARTY.md`) the
   lower LODs are made by quadric edge collapse that only keeps existing vertices and leaves open
@@ -884,6 +886,20 @@ rest-pose scale, rest-pose position, in the skeleton or in the model) shapes the
 body on the character screen; where the game takes its bind pose from is not
 known. Not tried: bone orientation, renaming, adding or removing bones, and a
 monster in a game (only the character screen).
+**Corrected 2026-11-26: bind matrices do shape the body.** Seen in the game (bot harness, the
+Warlock on the character screen): with the `head` bone's `InverseWorldTransform` multiplied
+by 1.8 in its first three columns (all four rows), written with `Granny.py` into BOTH
+`warlock.skeleton` and `head_lod0` to `head_lod4.model`, the head is drawn about 1.8 times
+its size, in place on the neck, body unchanged. So the "no visible change" rows above for
+bind matrices do not hold; why those edits showed nothing is not known (they were made in
+place with `GrannyFile.py`, and the skeleton one scaled the whole matrix). A second run with
+ONLY `warlock.skeleton` edited (stock head models) gave the same enlarged head: **the game
+takes a bone's bind matrix from the `.skeleton` file.** The copy inside a model was not seen
+to matter (edited alone on 2026-11-13: no change), so `HdSkeleton.py` edits to
+`InverseWorldTransform` are what reshape a body.
+Offline facts that bear on it: a part model carries only the bones its mesh uses (head 159,
+torso 54-67, arms 22, legs 10, shoulder pads 2; only the head models have `head`), the
+`.skeleton` has all 198, and the `.animations` files hold no skeleton and no bind clip.
 Encoded files are unpacked, so several times the size of the stock ones
 (fallen1: 43 KB stock, 330 KB encoded; `-Strip` drops the Maya attributes: 33 KB).
 They are edited copies of game art: keep them in your mod, out of this repository.
@@ -948,8 +964,85 @@ was accepted by the unpinned plugin and refused by the pinned one; no RIFF/WAVE 
 library was untouched by `-Remove`; the script's zip held only the dll and the archive, and a stray `.wav` in the mod
 stopped it.
 
+## Other HD file types: sprites, collision, cloth, small text files
+
+Decoded 2026-11-26 against build 3.4.95041. Each tool's docstring has the byte layout.
+
+- **`HdSprite.py`** - `.sprite` interface pictures: `info`, `to-png [--frame N]`, `from-png [--frames N] [--lowend <file>]`.
+  The u16 at offset 4 is the pixel format, the same codes as `.texture`: 31 = RGBA8 (3,028 files),
+  61 = BC3 (the loading screen, 2 files), 50 = 16-bit float RGBA (the HDR calibration picture, 2 files);
+  all three decode. Frames lie left to right; a frame's cell is often 1 or 2 pixels wider than the
+  frame-width field, so frame i is cut at `round(i * sheet width / count)`. The u32 at 0x10 is a
+  cursor's hot spot (taken to be; only cursors have it). The field at 0x1C is one stray byte (not 0 in
+  578 files, matching nothing in the picture; taken to be leftover memory), so writing 0 is right.
+- **`HdPhysics.py`** - `.physics` collision meshes (`terrain.physics` of a preset or cluster,
+  `<name>_collision.physics` of a model): `info`, `to-obj`, `from-obj`, `check`. One triangle mesh with a
+  bounding-box tree; every field is accounted for and all 3,031 files pass the checks (tree covers every
+  triangle once, edge neighbours, area, depth). `from-obj` builds a new file; the game has not been seen
+  loading one.
+- **`HdCloth.py`** - `.cloth` simulation data of banners, canopies and capes: `info`, `to-obj`, `check`.
+  All 26 sections are placed and all 545 files pass the checks: particles (position, normal, inverse
+  mass; the pinned ones come first), triangles, a path from every particle back to a pinned one (steps,
+  length, parent, root), distance constraints in four groups cut into batches, bending constraints
+  (two particles and the one between them) with weights that follow from the masses, and two kinds
+  of collision shape (capsules: two radii and a length; and a 48-byte kind with two sizes). The
+  per-particle frame is the normal, the direction to one neighbour, and their cross product. The
+  bending weights block holds exactly half the bytes its rows need (it looks sized with the 2-byte
+  index type), so only the first half of the rows carry weights. The header names a driver mesh in
+  the `.model` beside the file (same vertices and triangles, all 545 files), and the header's order
+  table says which particle sits at each of that mesh's vertices (checked against the models: 515
+  files in full, 5 for the 256 vertices they list, 25 have no table). Left open: which size of the
+  48-byte shape is which, and why some rest lengths differ from the stored distances. No writer:
+  nothing built outside the game's exporter has been tried in the game.
+- **Plain text behind odd extensions** (no tool needed): `.timelines`, `.frontend`, `.fltr` and `.sh3` are
+  JSON (`.sh3`: nine `{x, y, z}` values, the light of an `.ibls` cube map as spherical harmonics);
+  `.params` (`hd/ui/**`) is the text `-frames N`, the frame count its sprite sheet was built with;
+  `.ibls` is a DDS cube map.
+- **`HdShader.py`** - the compiled shaders, `hd/shaders/*.bin` (162 files, 10,847 programs): `info`,
+  `extract`, `disasm`. A file is one shader in every variant: a list of compile switches (names and
+  values) and one Direct3D 11 program per combination; all 162 files parse and the program count is
+  the product of the switches in each. `disasm` prints a program as assembly (Windows, through
+  `d3dcompiler_47.dll`). Not decoded: 14 words per program that look like masks of what it uses.
+- **`HdPacks.py`** - `global/tiles/<act>/combined_ds1.bin` (every `.ds1` of an act, with names) and
+  `global/allcofs.bin` (every `.cof`, keyed by the FNV-1a hash of its lower-case base name): `list`,
+  `extract`, `build-ds1`. Both rebuild byte for byte from their parts, and every body equals the loose
+  file. Whether the game reads the pack or the loose file when a mod changes one is not tested.
+  It also lists and extracts the eight older `.cof` packs (`global/chars_cof.d2`, `cmncof_a1` to
+  `_a7.d2`: named records, 6,726 in all, 129 of them older copies that differ from today's loose file).
+  `global/expfield.d2` is a 256 x 256 lookup grid: which of eight directions a point lies in.
+- **`LegacyTiles.py`** - legacy map tiles, `.dt1`: `info`, `to-png` (one picture per tile, named by the
+  orientation / main / sub index a `.ds1` cell uses), `check`. 260 of 266 files read and pass (16,597
+  tiles); six act 1 files are an older layout (version 4.1) and are not read.
+- **`LegacyFont.py`** - legacy bitmap fonts in `local/font/`: `info` (glyph metrics from the `Woo!`
+  `.tbl`), `to-png` (the 256 glyphs of a `.dc6` or `.dh6` as one sheet). `.dh6` (latin2 only) is the
+  DC6 frame table with raw 24-bit pixels instead of run-length coded palette indices; which byte is
+  red is not settled. `default.map` (character code to Unicode) is read by `read_map`.
+- **No tool, layout known**: `pal.pl2` (16 files, 443,175 bytes each) is the palette plus its lookup
+  tables in the order documented for the classic game (256 x 4 colours, 32 light levels, 16 inverse,
+  1 selected-unit, 3 alpha-blend 256 x 256 tables, additive, multiplicative, 111 hue shifts, red /
+  green / blue tones, 14 more shifts, a max-blend table, a darkening shift, 13 text colours and their
+  13 shifts); those sizes add up to the file size exactly, the tables themselves were not checked.
+  `local/macui/*.pcx` are ordinary PCX pictures and `*.rsrc` classic Mac resource files (leftovers).
+
+`hd/texture_desc_cache.json` is decoded too (notes in `HdTexture.py`): one entry per texture with the
+header fields and the smallest mips as a thumbnail; `HdTexture.py cache-entry` builds an entry and
+gives the stored one for 300 of 300 textures tried. Normal and ORM channel packing is in the same
+notes. **Green points UP the picture in the game's normal maps** (2026-11-26): the stock maps measure
+that way (34 of 40), and the model pixel shader, disassembled with `HdShader.py`, builds its green
+axis as sign x cross(Tangent, Normal), the opposite of the +v direction the models' tangent sign
+encodes. `MeshImport.normal_to_game` used to assume the opposite and flipped green-up (glTF,
+Blender) maps; since 2026-11-26 it keeps them and flips `"normal_green": "down"` maps instead.
+Seen in the game 2026-11-26 (bot harness, Sorceress on the character screen): her light-armour
+normal map was replaced by one baked from the meshes so that every normal leans towards the head,
+the torso baked for the green-up reading and the legs for green-down. The torso came out pale and
+lit from above, the boots black. With the scene's light coming from above (as the stock picture
+shows on shoulders and head), that is green up, in agreement with the shader.
+
+The bind pose question is answered under "Skeleton decoder" above: the `.skeleton` file's bind matrices (seen in the game 2026-11-26).
+
 ## Files
 
+- `HdSprite.py`, `HdPhysics.py`, `HdCloth.py`, `HdShader.py`, `HdPacks.py`, `LegacyTiles.py`, `LegacyFont.py` - interface sprites, collision meshes, cloth data, compiled shaders, the ds1 / cof pack files, legacy map tiles and bitmap fonts (see "Other HD file types")
 - `ModOrder\ModOrder.js`, `ModOrder\masterlist.json`, `Sort-D2RMods.ps1` - sort and check a D2RMM mod list like LOOT (see "Mod list sorter")
 - `ConvertReplaceMod.py`, `Convert-D2RReplaceMod.ps1` - make a mod that replaces whole tables / string files merge them row by row
 - `Granny.py`, `HdSkeleton.py` - Granny files as editable trees; skeleton decode / encode
@@ -1686,6 +1779,16 @@ node LeakCheck.js --game '<game>' --python <python> --conversion '<D2RMM>\mods\F
   mod names must be in a mod folder or in the archive; same for the textures named inside
   particle files copied from a mod folder. (Animations and skeletons are not checked.)
 - **PetAI tables** (rules, nearrules, springrules, commandrules, tactics): format and header, the values the plugin would skip, monster/skill/state rows, `Skill<slot>` with a mode, spring skills with `summon`/`pettype`, command skills with `srvdofunc` 179; prints what each rule and tactic does.
+- **D2RLoader tables** (any `.txt` under `global\excel\d2rloader\` or `global\excel\base\d2rloader\`,
+  written or copied, as the last mod left it): a table with a header and no data rows, or an
+  empty file, is a problem naming the file and the mod that wrote it last. The game's Excel
+  reader asserts on it at data load (`Excel.cpp:180` "file", seen 2026-11-26 with WarlockPact
+  `possessextra.txt`) and exits before the menu, while a *missing* optional table only logs a WARN
+  in `d2rloader.log`: write such a table only when it has rows. A last line without a line break is a
+  warning (D2RMM's `writeTsv` always ends with one; `writeTxt` and copied files may not). A file
+  of one line with a number in it is a plugin's own value file, not a header (Automatic Rifts'
+  `riftchain\scope.txt`): a warning only, in case its plugin loads it as an Excel table after all.
+  Generic: no list of plugins or tables.
 
 It cannot tell whether anything works in the game: it checks that every name points at
 something, not what the engine does with it.
@@ -1820,9 +1923,24 @@ same when nothing is changed.
   the instruction count their header gives and encode back to the same bytes. The listing
   shows loads and stores by name, arithmetic, comparisons, vector building, and calls with the
   function's own name (`self.kill_bool_pCtxS`, `effect.age_pCtxI`, `samplerCurve1:sample_float`).
-- Not identified yet: most one-argument math functions (shown as `fn1_XX`), the three-argument
-  ones, and the exact order of the four inequality tests. The module's docstring marks what
-  is presumed.
+- Every instruction and function is named (2026-11-26), with the game's own names, read from its
+  VM in the D2R memory image (`d2rloader\data\skilltab4-probe\image-95032.bin`; addresses in
+  `PopcornVm.py`): 53 math functions (`sqrt`, `sincos`, `fast_rsqrt`, `saturate`, `discretize`,
+  `isfinite` ...), the three-argument `lerp` / `clamp` / `within`, the integer and comparison
+  operations (`mod`, `sll`, `sar`, `lt le gt ge eq ne`) and the VM's opcode mnemonics. Every name
+  fits how the game's 15176 distinct scripts use it (types, argument counts, constants).
+- **Scripts can be edited as text** (2026-11-26): `PopcornBaked.py dis` prints a script,
+  `PopcornBaked.py asm <file> <n> <edited listing> --out <file>` puts it back (`PopcornVm.assemble`).
+  Instructions can be changed, added or removed; externals and functions are written by name
+  (the ones the script already has), constants by `[cN]` index or as new values (`f1(2.5)`,
+  `f3(1, 0, 0)`: an equal constant is reused, a new one appended). Header counts follow; the
+  result must pass `check`. Checked: all 15176 scripts printed and assembled back give the same
+  bytes. A changed script has still not been seen in the game.
+- **Vector constants fill the eight lanes cyclically** (x y z x y z x y for a float3), as 99.8% of
+  the game's are. `EffectEdit`'s `constant` edit wrote f2 / f3 values into lanes 0-2 and 4-6
+  instead (right only for f4); it now writes them the game's way. Effects rebuilt with an f3
+  `tint` (EffectLooks) or f3 `constant` edit change bytes; whether the old layout showed wrong
+  in the game is not known.
 - Rechecked 2026-11-16 on the game's current 2206 files (11849 distinct scripts): all round-trip
   and pass `check`. They added opcode 76, integer division by a constant (one script, in
   `rmagan\manashielddir00_overlay`).
@@ -1841,6 +1959,7 @@ same when nothing is changed.
 python PopcornBaked.py props <file.particles> [--platform PC]  renderers and their properties
 python PopcornBaked.py code <file.particles>        compiled scripts: the names they use and their constants
 python PopcornBaked.py dis <file.particles> [n ...]  compiled scripts as readable instructions
+python PopcornBaked.py asm <file.particles> <n> <listing.txt> --out <new.particles>   a script from edited text
 python PopcornBaked.py dump <file.particles> [--class <name>]
 python PopcornBaked.py diff <old.particles> <new.particles>   what an edit changed, by object and field
 python PopcornBaked.py check <file or folder> ...   consistency checks (exit 1 on problems)
@@ -1879,6 +1998,70 @@ Checked 2026-11-16 on copies of two mods (the user's mods were not changed): Dru
 through `EffectLooks` gives byte-identical particle files, textures, recipes and manifest;
 PaladinOaths (an older copy of the loop) the same, plus `"models": []` per look in its `mod.js`
 block, which its install script does not read.
+
+## Writing new effects (`EffectWriter.py`)
+
+Every other effect tool here changes an existing effect. `EffectWriter.py` (2026-11-29) writes a
+**new** effect file: an empty game effect (the skeleton, `fx_catacombs_dustmotes_10x10`) plus
+**layer groups** taken from any game effects, wired into a graph of its own. The layers keep their
+compiled wiring; what they draw and how they move is then made the mod's own on the written file
+with the usual tools (EffectEdit recipes / EffectLooks rules for textures, meshes, colours,
+constants; `PopcornBaked.py asm` for scripts).
+
+```
+python EffectWriter.py layers <file.particles>               the graph: slots, layers, who spawns whom
+python EffectWriter.py build <spec.json> --out <file>        write an effect from a spec
+python EffectWriter.py selftest [--count N]                  rebuild game effects from their own groups
+```
+
+```json
+{"groups": [
+  {"name": "root", "source": "data/hd/vfx/presets/effects/basic.particles", "layer": "Root", "alone": true},
+  {"name": "arcs", "source": "data/hd/vfx/particles/character/enemy/lightningspire/fx_lightningspire_ambient_ball.particles",
+   "layer": "Core Arcs", "parent": ["root", "Signal"], "only": ["Core Arcs"]}
+]}
+```
+
+A group is named by any layer of its source (name or `#<slot>`): the writer takes that layer's
+chain of spawners up to the layer the effect start or a `Signal` spawns (the head), the layer and
+everything below it (`only`: just the branches leading to those layers; `alone`: nothing below).
+`parent` is `"start"` or `[group, event]` (an event that group's layers emit, normally `Signal`);
+the head's incoming payload layout must match what that event sends (checked). Attributes the
+layers read (`__a_<name>`) are declared from their sources by name. The output is validated and
+round-trip checked before it is returned. Python API: `Writer(game).group(...)...write()`.
+
+Checked offline (2026-11-29): `selftest --count 400` rebuilds 400 game effects from their own
+single head: 399 PC copies identical object for object (one differs: thornhulk1 death arms, not
+looked into); files with several heads or slots sharing one layer object are not handled yet
+(skipped). A mixed effect (basic Root + the spire ball's arcs and orb glow) passes `check` and
+`roundtrip`. **No written effect has been seen in the game yet.**
+
+### What the format study found (all 2206 game files)
+
+"VERIFIED n/m" = holds in n of m cases; details and the remaining unknowns in the study notes
+(`EffectFormat-FINDINGS.md` beside this README; in short:).
+
+- Renderer particle inputs: **f1 = index into the layer's field list**, **f0 = role** (0 Position,
+  1 Size/Scale, 2 Enabled, 3 AxisScale, 4 Axis, 5 AxisUp, 6 Rotation, 7 Size2, 8 ribbon axis,
+  9/10 ribbon Self/ParentID, 11/12 triangle vertices, 13 mesh submesh, 14 orientation; 100+ the
+  material's named inputs), **f2 = the input's name (a string)**, f3 type. VERIFIED 290,038.
+  Renderer f0 = kind (0 billboard, 1 ribbon, 2 mesh, 3 triangle, 4 decal, 5 light, 6 sound).
+- Stream fields: f0 = 0x80000000 + id; ids 0-6 built in (lifeRatio, invLife, killed, ?, SelfID,
+  ParentID, seed); a script's digit external N (hex) is id 7+N (VERIFIED 1,055,319). f1 type
+  (25 int, 31 float, 33 float3, 34 float4, 36 quaternion ...); f3 bit 4 = constant (f4 its index
+  into layer f0); f5 = value-range record in layer f1.
+- Scripts: role = the script's own **f1** (0 spawn, 4 update, 5 second update compile, 3 extra
+  stage), not its position (position-based roles were wrong in 786 of 18,260 PC layers). Layer
+  f16 = OR of (1 << kind). Layer **f17 is a flag mask**, not the parent layer.
+- Graph: f2 entry slots, f3 layer slots (f0 the layer object, f1 the events that spawn it, f2 the
+  events it emits), f4 event slots (f0 name, f1 emitting slot: absent = slot 0, -1 = the effect
+  start; f2 the slots spawned). Layer f11 = the layer's own copy of its incoming payload layout.
+  Attribute records link to declarations by name.
+- All game files carry four platform copies (PC, Switch, PS4, PS5); consoles share the PC entry and
+  event slots. The string table is rebuilt in the game's order (class names first, then by use).
+- These corrections were applied to PopcornBaked's docstring and EffectEdit by the PopcornBaked.py
+  session (2026-11-29: script roles from each script's own kind, layer parents from the PC graph
+  instead of f17); rechecked there on the game files.
 
 ## Particle effect editor (GUI and command line)
 
@@ -2037,6 +2220,12 @@ a run folder under `<game>\d2rloader\botharness\runs\`.
 Exit code 0 = `RESULT PASS`, 1 = `RESULT FAIL`, 2 = no result (crash, timeout,
 plugin not loaded). The plugin must be enabled in D2RMM and installed first, the
 game must not be running, and the game window has to stay in front during a run.
+
+The game counts as a GPU job: before the launch the script takes the toolkit GPU hub's job
+lease (`Tools\Common\gpu_hub.py --hold-for-game`, log `gpu_hub.log` in the run folder) and keeps
+it until the game is closed, so no SD / TRELLIS / Wan job starts beside it. It does not start the
+game, and throws, when another GPU job holds the lease or the card stays busy for `-GpuWaitSec`
+(120), or when Ollama has a model loaded (stop the translation first).
 
 - `BotScripts/smoke-menu.txt` - reaches the main menu, takes a screenshot, exits
 - `BotScripts/ingame-test.txt` - enters a game, cheats, spawns monsters, fights, checks
