@@ -24,6 +24,7 @@ const { scanCanvases, cursorProjectSlug } = require("./scan");
 const agentsLib = require("./agents");
 const commandsLib = require("./commands");
 const instructions = require("./instructions");
+const agentHub = require("./agent-hub");
 
 /** Opened with vscode.open (image preview, PDF, or the binary prompt) instead of as a text document. */
 const NON_TEXT = /\.(png|jpe?g|gif|webp|bmp|ico|tiff?|tga|dds|psd|pdf|zip|7z|rar|gz|tar|exe|dll|so|dylib|bin|dat|pak|mpq|bsa|ba2|esp|esm|esl|wasm|class|jar|mp3|wav|ogg|flac|mp4|webm|mkv|ttf|otf|woff2?)$/i;
@@ -315,6 +316,31 @@ class AgentViewProvider {
     /** MCP servers shared by every chat; rebuilt when their settings or the workspace folders change. */
     this.mcpHub = null;
     this.mcpKey = "";
+    /** Link to the toolkit's agent hub (lib/agent-hub.js); null when it is off or not on this machine. */
+    this.hubLinkObj = null;
+    this.hubLinkKey = "";
+  }
+
+  /** The agent hub link for the current settings and folders, or null. Looked for, never assumed. */
+  hubLink() {
+    const a = cfg();
+    if (a.get("agentHub", "auto") === "off") return null;
+    const roots = folders();
+    const projects = a.get("agentHubProjects", {}) || {};
+    const found = agentHub.find({
+      url: a.get("agentHubUrl", ""),
+      token: a.get("agentHubToken", ""),
+      setting: a.get("agentHubScript", ""),
+      python: a.get("agentHubPython", ""),
+      specs: a.get("mcpServers", {}) || {},
+      roots,
+    });
+    const key = found ? JSON.stringify([found.url || "", found.token || "", found.python || "", found.script || "", projects, roots]) : "";
+    if (key !== this.hubLinkKey) {
+      this.hubLinkKey = key;
+      this.hubLinkObj = found ? new agentHub.HubLink(found, { projects, roots }) : null;
+    }
+    return this.hubLinkObj;
   }
 
   /** The MCP hub for the current settings (null when no server is configured or found). */
@@ -328,6 +354,8 @@ class AgentViewProvider {
       node: a.get("mcpNodePath", "") || "node",
       thirdParty: mcpClient.thirdPartyDirs(a.get("thirdPartyDir", ""), roots),
     };
+    const link = this.hubLink();
+    if (link) o.agentHub = agentHub.mcpSpec(link);
     const key = JSON.stringify([o, roots, a.get("mcpTimeoutSec", 300)]);
     if (key === this.mcpKey) return this.mcpHub;
     if (this.mcpHub) this.mcpHub.close();
@@ -1222,8 +1250,27 @@ class AgentViewProvider {
       const roots = this.rootsFor(s);
       const list = /agents/i.test(text)
         ? agentsLib.loadAgents(roots).filter((x) => !x.hidden).map((x) => "@" + x.name + " (" + x.mode + ") — " + (x.description || "") + (x.file ? " · " + x.file : "")).join("\n")
-        : "/compress [focus] — summarise this chat\n/agents — list agents (@name at the start of a message picks one)\n" + commandsLib.listing(commandsLib.loadCommands(roots));
+        : "/compress [focus] — summarise this chat\n/chatcoop [on|off|status] — use this app's chats for advice and ideas only (agent hub)\n/agents — list agents (@name at the start of a message picks one)\n" + commandsLib.listing(commandsLib.loadCommands(roots));
       post({ type: "status", text: list });
+      if (!this.runs.has(s.id)) post({ type: "idle" });
+      return;
+    }
+    // /chatcoop [on|off|status] [app] [until YYYY-MM-DD]: the agent hub's chat co-op switch, answered
+    // here without the model. On for this app = its chats give ideas only (local models are weak at real code).
+    const coop = agentHub.parseChatcoop(text);
+    if (coop) {
+      const hub = this.hubLink();
+      let out;
+      if (!hub) out = "Chat co-op needs the agent hub, and none was found (settings: localAgentBridge.agent.agentHub, agentHubScript, agentHubUrl).";
+      else {
+        try {
+          out = agentHub.chatcoopText(await hub.callAsync("chatcoop", { state: coop.state, client: coop.client, until: coop.until || undefined }, ""));
+          if (coop.state !== "status") out += "\nIt applies to each chat from its next message.";
+        } catch (e) {
+          out = "Chat co-op was not changed: " + String((e && e.message) || e);
+        }
+      }
+      post({ type: "status", text: out });
       if (!this.runs.has(s.id)) post({ type: "idle" });
       return;
     }
@@ -1278,6 +1325,7 @@ class AgentViewProvider {
       if (this.runs.get(s.id) === run) this.runs.delete(s.id);
       clearInterval(run.poll);
       const next = this.nextFollowUp(s, run);
+      if (run.hubDone) run.hubDone();
       // The turn is over: other chats may change its files again.
       try {
         if (!s.deleted) this.storeFor(s).release(s.id);
@@ -1312,7 +1360,7 @@ class AgentViewProvider {
       }
     }
     if (!r || controller.signal.aborted) {
-      const msg = r ? "Stopped." : "No model backend reachable for this chat (" + why + "). Start vLLM (:30000 / :8000) or Ollama (:11434), pick Claude under Model (needs an Anthropic API key), or set localAgentBridge.agent.baseUrl.";
+      const msg = r ? "Stopped." : "No model backend reachable for this chat (" + why + "). Start vLLM (:30000 / :8001) or Ollama (:11434), pick Claude under Model (needs an Anthropic API key), or set localAgentBridge.agent.baseUrl.";
       s.log.push({ cls: r ? "sys" : "err", text: msg });
       s.status = r ? "stopped" : "error";
       post({ type: r ? "status" : "error", text: msg });
@@ -1359,9 +1407,30 @@ class AgentViewProvider {
         /* advice only */
       }
     }
+    // The toolkit's agent hub, when it is on this machine: sign this chat in, so agents in other
+    // apps see it and its edits are claimed there too. A hub that does not answer is skipped.
+    const hub = this.hubLink();
+    let hubAgent = "";
+    if (hub) {
+      hubAgent = agentHub.agentName(model, s.id);
+      try {
+        // Other agents see "CortexIDE chat <this chat's title>" wherever its claims and edits show up.
+        const oneLine = (v) => String(v || "").replace(/\s+/g, " ").trim();
+        const reply = await hub.signIn(hubAgent, { title: oneLine(s.title) || titleFrom(text), provider: backend.provider, model, task: oneLine(text).slice(0, 120) });
+        env.hub = agentHub.promptText(hubAgent, reply, hub.projects());
+      } catch (e) {
+        hubAgent = "";
+        post({ type: "status", text: "Agent hub did not answer (" + String((e && e.message) || e).slice(0, 160) + "); this turn runs without it." });
+      }
+      // A hub on someone else's machine cannot see this disk: at the end of the turn, send it the
+      // chat's unfinished edits so the others can read them.
+      if (hubAgent && hub.remote) run.hubDone = () => hub.reportProgress(hubAgent, true).catch(() => {});
+    }
     const tools = new ToolContext({
       roots: env.roots,
       owner: s.id,
+      hubAgent,
+      hubNotes: hubAgent ? () => hub.takeNotes(hubAgent) : undefined,
       vision,
       imageMaxEdge: a.get("imageMaxEdge", 1568),
       model,
@@ -1385,9 +1454,15 @@ class AgentViewProvider {
       // chat running beside it cannot overwrite them.
       claim: (abs, kind) => {
         const o = this.storeFor(s).claim(s.id, abs, kind);
-        if (!o) return "";
-        post({ type: "status", text: "Held back an edit to " + path.basename(abs) + ": chat “" + o.title + "” is changing it." });
-        return heldMessage(abs, o);
+        if (o) {
+          post({ type: "status", text: "Held back an edit to " + path.basename(abs) + ": chat “" + o.title + "” is changing it." });
+          return heldMessage(abs, o);
+        }
+        // Then agents in other apps: the hub claims the file for this chat, or says who holds it.
+        if (!hubAgent) return "";
+        const why = hub.claimFile(hubAgent, abs, s.title || "");
+        if (why) post({ type: "status", text: "Held back an edit to " + path.basename(abs) + ": another agent holds it on the agent hub." });
+        return why;
       },
       confirmShell: async (command, cwd) => {
         const pick = await vscode.window.showWarningMessage("Agent (" + (s.title || "chat") + ") wants to run in " + cwd + ":\n\n" + command, { modal: true }, "Run");
@@ -2601,7 +2676,7 @@ class AgentViewProvider {
   async pickModel() {
     const providers = [
       { label: "Auto", description: "vLLM if running, else Ollama", id: "auto" },
-      { label: "vLLM / SGLang router", description: ":30000 → :8000", id: "vllm" },
+      { label: "vLLM / SGLang router", description: ":30000 → :8001", id: "vllm" },
       { label: "Ollama", description: ":11434", id: "ollama" },
       { label: "Claude (Anthropic API)", description: "api.anthropic.com · key from Secret Storage, ANTHROPIC_API_KEY or ant auth login", id: "anthropic" },
       { label: "Claude Code (same engine as the Claude app)", description: "the installed claude CLI runs the agent: its tools, skills, CLAUDE.md, MCP, subagents", id: "claude-code" },

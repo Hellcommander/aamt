@@ -70,7 +70,7 @@ public sealed class SglangClient : ILlmClient
         {
             BaseUrl = SglangOptions.NormalizeUrl(
                 SglangOptions.FirstEnv("QUDLAB_VLLM_URL", "VLLM_URL", "VLLM_HOST") ?? "",
-                "http://127.0.0.1:8000"),
+                "http://127.0.0.1:8001"),
             DefaultModel = SglangOptions.FirstEnv("QUDLAB_VLLM_MODEL", "QUDLAB_HF_MODEL")
                            ?? "Qwen/Qwen2.5-3B-Instruct"
         };
@@ -143,7 +143,7 @@ public sealed class SglangClient : ILlmClient
                     _backend + " not reachable at " + _options.BaseUrl +
                     (string.Equals(_backend, "vllm", StringComparison.OrdinalIgnoreCase)
                         ? " — start: qudlab vllm serve --model " + _options.DefaultModel
-                        : " — start: qudlab sglang serve --remote  (vLLM on :8000)"));
+                        : " — start: qudlab sglang serve --remote  (vLLM on :8001)"));
             }
 
             var fallback = string.IsNullOrWhiteSpace(requested) ? _options.DefaultModel : requested.Trim();

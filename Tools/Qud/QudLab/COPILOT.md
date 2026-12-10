@@ -75,7 +75,7 @@ Unity (`E:\tools\Unity_Editor\6000.0.77f1`):
 
 ## Local LLM (vLLM backend, optional SGLang frontend)
 
-GPU inference is **vLLM in WSL** (`http://127.0.0.1:8000/v1`). `qudlab sglang serve --remote` is a Windows OpenAI frontend on `:30000` that forwards to vLLM — they do not merge into one runtime. Upstream SGLang has no `--remote` flag; Qud Lab uses `sglang_router --backend openai` when installed, else `scripts/openai-proxy.py`.
+GPU inference is **vLLM in WSL** (`http://127.0.0.1:8001/v1`). `qudlab sglang serve --remote` is a Windows OpenAI frontend on `:30000` that forwards to vLLM — they do not merge into one runtime. Upstream SGLang has no `--remote` flag; Qud Lab uses `sglang_router --backend openai` when installed, else `scripts/openai-proxy.py`.
 
 ```powershell
 dotnet … QudLab.Cli.dll vllm serve --model Qwen/Qwen2.5-3B-Instruct

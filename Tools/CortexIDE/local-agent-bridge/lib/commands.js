@@ -15,7 +15,7 @@ const os = require("os");
 const fm = require("./frontmatter");
 
 /** Built into the panel; a file cannot take these names. */
-const RESERVED = new Set(["compress", "compact", "commands", "help", "agents"]);
+const RESERVED = new Set(["compress", "compact", "commands", "help", "agents", "chatcoop"]);
 
 function dirsFor(roots, home) {
   const h = home || os.homedir();

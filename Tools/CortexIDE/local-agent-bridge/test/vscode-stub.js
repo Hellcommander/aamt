@@ -8,6 +8,8 @@ const path = require("path");
 const Module = require("module");
 
 function install({ workspace, settings = {}, appRoot = process.env.CORTEXIDE_APP || "D:\\tools\\CortexIDE\\resources\\app" }) {
+  // Tests must not sign in to the agent hub installed on this machine; a test that wants it turns it on.
+  if (settings["localAgentBridge.agent.agentHub"] === undefined) settings["localAgentBridge.agent.agentHub"] = "off";
   const disposable = { dispose() {} };
   const noop = () => disposable;
   const commands = new Map();

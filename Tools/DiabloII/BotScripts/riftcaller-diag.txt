@@ -1,0 +1,37 @@
+# Warlock: Riftcaller visuals diagnosis (plugin 0.6.1 with RIFTCALLER_DIAG=1): about 40 seconds in game.
+# Evidence: <game>\d2rloader\logs\riftcaller.log lines "client:" (what the client runs) and "diag:" (the stock control ring).
+waitfor menu 180000
+ui MainMenuHD:Play
+waitfor game 180000
+wait 4000
+console god 1
+console goto 2
+waitfor area == 2 30000
+wait 3000
+cheat level 98
+cheat sklvl Rift Pair,10
+cheat sklvl Space-Time Vortex,10
+# Riftwalker (a modifier) carries the Warlock to the white hole; off, so both holes stay in view.
+cheat sklvl RFC Riftwalker,0
+log diag 1: a pair over a pack and archers (expect diag: control ring, client: first frame / still run)
+console loc player
+cheat mspawn fallen1,3,1
+cheat mspawn sk_archer1,2,1
+wait 800
+rightskill Rift Pair
+cast hostile 400
+cast 0.62 0.40 400
+wait 500
+screenshot pair-open
+wait 2000
+screenshot pair-2s
+wait 3500
+log diag 2: a vortex
+rightskill Space-Time Vortex
+cast 0.70 0.50 400
+wait 1200
+screenshot vortex
+wait 2800
+cheat killmonster
+state
+exit

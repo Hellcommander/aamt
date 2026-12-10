@@ -2,7 +2,7 @@
   "name": "local-agent-bridge",
   "displayName": "Local Agent Bridge",
   "description": "CortexIDE coding agent on local models (vLLM / Ollama), Claude (Anthropic API) or the Claude Code engine, with file, search and shell tools, SKILL.md skills, .canvas.tsx canvases, and chat import (including Cursor exports).",
-  "version": "2.20.0",
+  "version": "2.23.0",
   "publisher": "arend",
   "engines": {
     "vscode": "^1.80.0"
@@ -538,7 +538,7 @@
           ],
           "enumDescriptions": [
             "vLLM / SGLang router if running, otherwise Ollama, otherwise Claude when credentials are set",
-            "vLLM or the Qud Lab SGLang router (:30000, then :8000)",
+            "vLLM or the Qud Lab SGLang router (:30000, then :8001)",
             "Ollama (:11434), using its native API so num_ctx is honoured",
             "Claude through the Anthropic Messages API (api.anthropic.com). Key from “Agent: Set Claude API Key”, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or `ant auth login`.",
             "The installed Claude Code CLI runs the agent — the same engine as the Claude app, with its own tools, skills, CLAUDE.md, MCP servers and subagents.",
@@ -768,6 +768,38 @@
           "enum": ["auto", "confirm", "off"],
           "default": "auto",
           "description": "McpCall: run MCP tools without asking, ask before each call, or refuse them (McpTools listing still works)."
+        },
+        "localAgentBridge.agent.agentHub": {
+          "type": "string",
+          "enum": ["auto", "off"],
+          "default": "auto",
+          "markdownDescription": "Take part in the toolkit's agent hub (`Tools\\Common\\agent_hub.py`), where agents in other apps sign in and claim the files they change. `auto`: when the hub script is found (an `agent-hub` MCP entry, or the script in a workspace folder), every chat signs in, each file it edits is claimed first, an edit to a file another agent holds is refused, and the hub is added as MCP server `agent-hub`. A hub that is missing or does not answer changes nothing. `off`: never contact it."
+        },
+        "localAgentBridge.agent.agentHubScript": {
+          "type": "string",
+          "default": "",
+          "description": "Full path of agent_hub.py (empty = find it)."
+        },
+        "localAgentBridge.agent.agentHubPython": {
+          "type": "string",
+          "default": "",
+          "description": "Python executable used to run the agent hub (empty = the one in its MCP entry, else python on PATH)."
+        },
+        "localAgentBridge.agent.agentHubUrl": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Join an agent hub on **another person's machine** instead of a local one: its address, for example `http://192.168.1.20:8765/mcp` (they run `python agent_hub.py serve-http --host 0.0.0.0` and send you a token from `python agent_hub.py invite <your name>`). Your chats sign in as that token's person, claim files before editing them, take part in shared issues, and report the files they change, since that hub cannot see your disk."
+        },
+        "localAgentBridge.agent.agentHubToken": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "The token you were given for `agentHubUrl`. Leave empty to take it from the `AGENT_HUB_TOKEN` environment variable instead of keeping it in settings."
+        },
+        "localAgentBridge.agent.agentHubProjects": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": { "type": "string" },
+          "markdownDescription": "For `agentHubUrl`: which local folder is your copy of each hub project, as `{ \"project name\": \"C:\\\\path\\\\to\\\\your\\\\clone\" }`. Without an entry, a workspace folder named like the project's repository on the hub's machine is used."
         },
         "localAgentBridge.agent.mcpTimeoutSec": {
           "type": "number",

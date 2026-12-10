@@ -2,7 +2,7 @@
 setlocal EnableExtensions
 cd /d "%~dp0"
 title Qud Lab vLLM GPU backend
-echo GPU backend: vLLM in WSL on http://127.0.0.1:8000/v1
+echo GPU backend: vLLM in WSL on http://127.0.0.1:8001/v1
 echo Model: Qwen/Qwen2.5-Coder-7B-Instruct-AWQ  (64k ctx, CPU swap, ~9GB for GPU + Cursor)
 echo Close this window or Ctrl+C to stop.
 echo.

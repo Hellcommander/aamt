@@ -174,8 +174,14 @@ def generate_audio(
     unique: Optional[bool] = None,
     direct_only: bool = False,
     keep: bool = False,
+    ref_files: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Path:
     """Retrieve library DNA, generate a new clip, write WAV.
+
+    ref_files: explicit guide clips instead of a library search, each {"path", "start"?, "end"?,
+    "pick"? ("loudest"), "label"?, "url"?, "license"?}. They go through the same path as library DNA
+    (mixed, scrambled in unique mode, noised, copy/source checked) and are recorded in the meta; the
+    files themselves never reach the output.
 
     strength 0 = text-only SA3; 1 = stay close to retrieved references.
     unique (default on) caps strength, mixes several refs, skips filename
@@ -201,7 +207,20 @@ def generate_audio(
     used_ids: List[str] = []
     lib = _lib(library)
     lic = ("direct", "own") if direct_only else ""
-    if not no_refs:
+    file_refs: List[Dict[str, Any]] = []
+    if ref_files and not no_refs:
+        mix, mix_sr, used_ids, file_refs = _mix_ref_files(ref_files, seconds=max(duration, 0.5), sr=48000)
+        if unique and UNIQUE_DNA_MUTATE > 0:
+            mix = _mutate_reference_dna(
+                mix, mix_sr, amount=UNIQUE_DNA_MUTATE,
+                seed=seed if seed is not None else abs(hash(prompt)) % (2**31),
+            )
+            print(f"[audio] mutated reference DNA amount={UNIQUE_DNA_MUTATE:.2f}")
+        init_audio = (mix_sr, mix)
+        print("[audio] guide clips (reference only, never shipped):")
+        for ref in file_refs:
+            print(f"    {ref['label']}  {ref['start']:.2f}-{ref['end']:.2f}s")
+    elif not no_refs:
         lib.load()
         if example:
             wav, sr = _read_wav(Path(example))
@@ -371,10 +390,12 @@ def generate_audio(
         ref = init_audio[1] if init_audio else None
         arr = _postprocess(arr, reference=ref)
     source_corr = 0.0
+    for ref in file_refs:  # guide clips: the output must not be recoverable from any of them
+        source_corr = max(source_corr, _copy_corr(arr, ref["audio"], sr, ref["sr"]))
     if hits:
         refs = [h.record for h in hits]
         if unique:
-            source_corr = _source_corr(lib, refs, arr, sr)
+            source_corr = max(source_corr, _source_corr(lib, refs, arr, sr))
         else:
             arr, source_corr = _adjust_until_distinct(
                 lib,
@@ -385,7 +406,8 @@ def generate_audio(
             )
     _write_wav(output, arr, sr)
 
-    reference_tier = any(h.record.license_tier() in ("reference", "restricted") for h in hits)
+    # Guide clips count as reference DNA: only unique mode makes the output shippable.
+    reference_tier = bool(file_refs) or any(h.record.license_tier() in ("reference", "restricted") for h in hits)
     shippable = source_corr <= UNIQUE_MAX_CORR and (bool(unique) or not reference_tier)
     if not shippable:
         why = (
@@ -419,6 +441,18 @@ def generate_audio(
                 "archetypes": h.record.archetypes,
             }
             for h in hits
+        ] + [
+            {
+                "id": ref["id"],
+                "via": "guide-file",
+                "pack": ref["pack"],
+                "inner": ref["inner"],
+                "path": ref["path"],
+                "segment": [round(ref["start"], 3), round(ref["end"], 3)],
+                "license": ref["license"],
+                "url": ref["url"],
+            }
+            for ref in file_refs
         ],
         "used_ids": used_ids,
         "output": str(output),
@@ -861,6 +895,63 @@ def _rms_env(x: np.ndarray, win: int) -> np.ndarray:
         x = np.pad(x, (0, pad))
     frames = x.reshape(-1, win)
     return np.sqrt(np.mean(frames * frames, axis=1) + 1e-12).astype(np.float32)
+
+
+def _mix_ref_files(
+    refs: Sequence[Dict[str, Any]], *, seconds: float, sr: int = 48000
+) -> Tuple[np.ndarray, int, List[str], List[Dict[str, Any]]]:
+    """Explicit guide clips -> (init mix (n, 2), sr, used ids, loaded refs). Each ref is cut to its
+    segment (start/end seconds), or to its loudest `seconds` window with pick="loudest", resampled to
+    `sr` and layered at equal weight. Loaded refs keep their mono audio for the source check."""
+    from math import gcd
+
+    from scipy.signal import resample_poly
+
+    n = max(1, int(seconds * sr))
+    mix = np.zeros((n, 2), dtype=np.float32)
+    used: List[str] = []
+    loaded: List[Dict[str, Any]] = []
+    for ref in refs:
+        path = Path(str(ref["path"]))
+        try:
+            arr, in_sr = _read_wav(path)
+        except Exception as exc:
+            print(f"  [audio] guide clip skipped {path.name}: {exc}")
+            continue
+        if in_sr != sr:
+            g = gcd(int(in_sr), int(sr))
+            arr = resample_poly(arr, sr // g, int(in_sr) // g, axis=0).astype(np.float32)
+        if arr.shape[1] == 1:
+            arr = np.repeat(arr, 2, axis=1)
+        arr = arr[:, :2]
+        start = float(ref.get("start") or 0.0)
+        end = float(ref.get("end") or arr.shape[0] / sr)
+        if ref.get("pick") == "loudest" and arr.shape[0] > n:
+            power = np.convolve(np.square(arr.mean(axis=1)), np.ones(n, dtype=np.float32), mode="valid")
+            first = int(np.argmax(power))
+            start, end = first / sr, (first + n) / sr
+        seg = arr[int(start * sr): int(end * sr)]
+        if seg.shape[0] < 64:
+            print(f"  [audio] guide clip skipped {path.name}: segment {start:.2f}-{end:.2f}s is empty")
+            continue
+        peak = float(np.max(np.abs(seg))) or 1.0
+        layer = np.zeros((n, 2), dtype=np.float32)
+        layer[: min(n, seg.shape[0])] = seg[:n] / peak
+        mix += layer / max(1, len(refs))
+        rid = str(ref.get("id") or f"file:{path.name}@{start:.2f}-{end:.2f}")
+        used.append(rid)
+        loaded.append({
+            "id": rid, "path": str(path), "pack": path.parent.name, "inner": path.name,
+            "start": start, "end": end, "label": str(ref.get("label") or path.name),
+            "license": str(ref.get("license") or ""), "url": str(ref.get("url") or ""),
+            "audio": seg.mean(axis=1), "sr": sr,
+        })
+    if not loaded:
+        raise RuntimeError("none of the guide clips could be read")
+    peak = float(np.max(np.abs(mix)))
+    if peak > 1e-8:
+        mix = mix / peak
+    return mix, sr, used, loaded
 
 
 def _read_wav(path: Path) -> Tuple[np.ndarray, int]:

@@ -121,6 +121,7 @@ function systemPrompt({ env, skills, task, prior, textMode, subagent, mcp, agent
   if (env.tree) parts.push("Workspace layout (top two levels):\n" + clip(env.tree, 2500));
   if (!subagent && env.selection) parts.push("Selected text in the active file:\n```\n" + clip(env.selection, 4000) + "\n```");
   if (env.rules) parts.push("Project rules:\n" + clip(env.rules, subagent ? 2000 : 6000));
+  if (!subagent && env.hub) parts.push(env.hub);
   if (!subagent && env.memory) parts.push(env.memory);
   if (!subagent && (env.memoryOn || env.chatSearch)) {
     const how = [];

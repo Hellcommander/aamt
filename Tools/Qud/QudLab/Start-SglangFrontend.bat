@@ -3,7 +3,7 @@ setlocal EnableExtensions
 cd /d "%~dp0"
 title Qud Lab SGLang frontend
 echo SGLang Model Gateway: http://127.0.0.1:30000/v1
-echo Backend worker:      vLLM http://127.0.0.1:8000
+echo Backend worker:      vLLM http://127.0.0.1:8001
 echo This is sglang_router (https://github.com/sgl-project/sglang), not a raw pipe.
 echo Start the GPU backend shortcut first. Close this window or Ctrl+C to stop.
 echo.

@@ -324,6 +324,8 @@ function thirdPartyDirs(setting, roots) {
  * @param {boolean} [o.autoRea] add REA when it is installed there (default true)
  * @param {string} [o.home]
  * @param {string} [o.node] node executable for REA (default "node"; REA needs Node 22.19+)
+ * @param {{command:string, args:string[], description?:string}} [o.agentHub] the agent hub found on this
+ *   machine (lib/agent-hub.js); added as "agent-hub" unless a server of that name is already set or switched off
  * @returns {{specs: Record<string, object>, skipped: string[]}}
  */
 function resolveServers(o = {}) {
@@ -366,6 +368,16 @@ function resolveServers(o = {}) {
         from: rea,
       };
     }
+  }
+  const hubSet = (set) => Object.keys(set || {}).some((n) => n.toLowerCase() === "agent-hub");
+  if (o.agentHub && o.agentHub.command && !hubSet(specs) && !hubSet(o.configured)) {
+    specs["agent-hub"] = {
+      command: String(o.agentHub.command),
+      args: (o.agentHub.args || []).map(String),
+      env: o.agentHub.env && typeof o.agentHub.env === "object" ? o.agentHub.env : {},
+      description: o.agentHub.description || "",
+      from: "agent hub found on this machine",
+    };
   }
   return { specs, skipped };
 }

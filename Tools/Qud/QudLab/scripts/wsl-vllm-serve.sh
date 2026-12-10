@@ -22,7 +22,7 @@ if [[ $# -gt 0 ]]; then
   shift
 fi
 
-PORT="${VLLM_PORT:-8000}"
+PORT="${VLLM_PORT:-8001}"
 HOST="${VLLM_HOST:-0.0.0.0}"
 # ~0.72 of 11GB ≈ 8GB for vLLM; leaves ~2–3GB for Cursor / Windows.
 UTIL="${VLLM_GPU_UTIL:-0.72}"

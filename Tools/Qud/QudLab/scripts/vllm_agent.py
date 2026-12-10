@@ -1,6 +1,6 @@
 """Force a local tool loop so Instruct models cannot stay blind in Chat.
 
-The Windows frontend (:30000) tunes vLLM (:8000): aliases, system prompt,
+The Windows frontend (:30000) tunes vLLM (:8001): aliases, system prompt,
 workspace from the Cursor plugin, and synthesized tool calls.
 """
 from __future__ import annotations

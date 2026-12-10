@@ -207,6 +207,8 @@ const MEMORY_TOOLS = new Set(["MemoryWrite", "MemoryDelete"]);
 const CHAT_TOOLS = new Set(["ChatSearch", "ChatRead"]);
 /** Tools that only exist when an MCP server is configured. */
 const MCP_TOOLS = new Set(["McpTools", "McpCall"]);
+/** Tools whose result carries the agent hub's notes. */
+const HUB_NOTED = new Set(["StrReplace", "MultiEdit", "Write", "Delete"]);
 
 function canonName(name) {
   const raw = String(name || "").trim();
@@ -332,6 +334,10 @@ class ToolContext {
     this.confirmMcp = o.confirmMcp || (async () => true);
     this.mcpTimeoutSec = Math.max(5, Number(o.mcpTimeoutSec) || 300);
     this.thirdParty = o.thirdParty || mcpc.thirdPartyDirs("", this.roots);
+    /** this chat's name on the agent hub; filled into agent-hub MCP calls that leave it out */
+    this.hubAgent = o.hubAgent || "";
+    /** () => string[]: what the agent hub said in passing since the last call (added to edit results) */
+    this.hubNotes = typeof o.hubNotes === "function" ? o.hubNotes : null;
     /** lower-case abs path → mtime when the agent last read (or wrote) it */
     this.reads = new Map();
     /** abs path → { before: string|null } — file contents before the agent first touched it */
@@ -1370,7 +1376,20 @@ function webFetch(a, depth = 0) {
  * @returns {Promise<{text:string, images:{mime:string,data:string,path:string,width:number,height:number}[]}>}
  */
 async function execToolRich(ctx, name, rawArgs) {
-  const r = await dispatch(ctx, name, rawArgs);
+  let r = await dispatch(ctx, name, rawArgs);
+  // After a file edit, pass on what the agent hub mentioned (unread messages, others' unlanded work).
+  if (ctx && ctx.hubNotes && HUB_NOTED.has(canonName(name))) {
+    let notes = [];
+    try {
+      notes = ctx.hubNotes() || [];
+    } catch {
+      notes = [];
+    }
+    if (notes.length) {
+      const add = "\n[agent hub] " + notes.join("\n[agent hub] ");
+      r = r && typeof r === "object" ? { ...r, text: String(r.text == null ? "" : r.text) + add } : String(r == null ? "" : r) + add;
+    }
+  }
   if (r && typeof r === "object") return { text: String(r.text == null ? "" : r.text), images: Array.isArray(r.images) ? r.images : [] };
   return { text: String(r == null ? "" : r), images: [] };
 }
@@ -1575,6 +1594,9 @@ async function mcpCall(ctx, a) {
   }
   const t = tools.find((x) => x.name === a.tool) || tools.find((x) => x.name.toLowerCase() === String(a.tool).toLowerCase());
   if (!t) return "error: " + s.name + " has no tool " + a.tool + ". Use McpTools(server: \"" + s.name + "\", query: ...) to find it.";
+  // On the agent hub this chat is already signed in: fill in its name when the model leaves it out.
+  const props = (t.inputSchema && t.inputSchema.properties) || {};
+  if (ctx.hubAgent && s.name.toLowerCase() === "agent-hub" && props.agent && args.agent == null) args = { ...args, agent: ctx.hubAgent };
   const missing = ((t.inputSchema && t.inputSchema.required) || []).filter((k) => args[k] == null);
   if (missing.length) return "error: missing required argument(s) " + missing.join(", ") + " for " + mcpc.signature(t) + ". See McpTools(server, tool) for the schema.";
   const label = s.name + "." + t.name + " " + clip(JSON.stringify(args), 600);

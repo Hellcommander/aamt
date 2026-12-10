@@ -3,13 +3,13 @@
   "notes": [
     "Written by DruidWildBoar\\dev\\boar_clips.py; edit that script, not this file.",
     "Body, skeleton (UniRig, 34 joints), skin and base clips: the toolkit AI chain (SD 3.5 -> TRELLIS.2 -> UniRig -> Wan2.2 clips), finished by DruidWildBoar\\dev\\boar_body.py (tusks, hump, hide). No stock monster asset is in its lineage; the stock pig is not used at all.",
-    "template sandleaper1: only the file format, definition layout, material slot and LOD file count (MeshImport donor-free mode).",
+    "template hydra1 (since 2026-11-30; the Sand Leaper's tinted material never drew an own body): only the file format, definition layout, material slot and LOD file count (MeshImport donor-free mode).",
     "Clips: idle, idle2, move, attack2 and hit from the file; the rest authored on a held idle pose (dev\\boar_clips.py)."
   ],
   "variants": [
     {
       "name": "wb_wild_boar",
-      "template": "sandleaper1",
+      "template": "hydra1",
       "scale": 1.0,
       "import": {
         "mesh": "D:\\games\\Ai assisted toolkit\\Tools\\Output\\D2RBoar\\wb_wild_boar_body.glb",

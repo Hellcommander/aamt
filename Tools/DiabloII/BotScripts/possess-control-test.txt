@@ -1,0 +1,390 @@
+# In-game check of Possess (WarlockArchetypes 0.8.2 with option testMode ON + WarlockPact 0.9.1):
+# every demon family you can tame is spawned and tamed, then ridden one after another. Each ride must
+# put its skills on your skill bar (Demon Power), switching bodies must bring the previous demon back,
+# and when the last body ends the skills must be gone.
+# Character: the throwaway Warlock `wartest`, played last. Its level is NOT changed (cheats give the
+# skills only; Bind Demon's chance is forced to 100).
+#   .\Invoke-D2RBotTest.ps1 -Root 'D:\games\Diablo II Resurrected' -Script .\BotScripts\possess-control-test.txt -Character wartest -TimeoutSec 600
+# Read afterwards: d2rloader\logs\warlockpact.log (`possess:`, `ride:`, `grant:` lines: which demon,
+# own or wild, how many skills granted, taken back, demon back) and the run's CAST/FAIL lines.
+#
+# Taming: the Warlock's three summons (Goatman, Tainted, Defiler) are cast; the other 25 Possess
+# families (one monster of each) are spawned with `cheat mspawn` and bound with Bind Demon (testMode
+# lets it hold 30). All are tamed before the first Possess: Bind Demon and the summons cannot be cast
+# in a possessed body. Possess aims at your feet, where the tamed demons crowd: each cast rides the
+# nearest one (the log names it). A pack monster can bring extras that stay wild: Possess may ride a
+# wild one too (logged `wild`), and they are the targets of the granted skills.
+# Failed checks do not stop the run. The LAST cast is expected to FAIL (the skill is gone), so the
+# RESULT line is FAIL even when all works.
+
+waitfor menu 120000
+waitfor panel CharacterSelectPanel 20000
+wait 2500
+ui MainMenuHD:Play
+waitfor game 60000
+wait 3000
+
+console god 1
+cheat sklvl Summon Goatman,10
+cheat sklvl Summon Tainted,10
+cheat sklvl Summon Defiler,10
+cheat sklvl Bind Demon,20
+cheat setbinddemonchance 100
+# Level 1: a body lasts 1000+250 frames (50 s); every new ride starts it again.
+cheat sklvl Possess,1
+wait 1000
+console goto 2
+waitfor area == 2 30000
+wait 2500
+
+log ---- the Warlock's own summons
+rightskill Summon Goatman
+cast 0.55 0.5 1500
+rightskill Summon Tainted
+cast 0.45 0.5 1500
+rightskill Summon Defiler
+cast 0.5 0.55 1500
+
+log ---- every other demon family, spawned and bound
+rightskill Bind Demon
+
+log ---- tame goatman1
+cheat mspawn goatman1,1
+wait 800
+cast hostile 2500
+
+log ---- tame imp1
+cheat mspawn imp1,1
+wait 800
+cast hostile 2500
+
+log ---- tame succubus1
+cheat mspawn succubus1,1
+wait 800
+cast hostile 2500
+
+log ---- tame succubuswitch1
+cheat mspawn succubuswitch1,1
+wait 800
+cast hostile 2500
+
+log ---- tame megademon1
+cheat mspawn megademon1,1
+wait 800
+cast hostile 2500
+
+log ---- tame venomlord
+cheat mspawn venomlord,1
+wait 800
+cast hostile 2500
+
+log ---- tame fallen1
+cheat mspawn fallen1,1
+wait 800
+cast hostile 2500
+
+log ---- tame fallenshaman1
+cheat mspawn fallenshaman1,1
+wait 800
+cast hostile 2500
+
+log ---- tame corruptrogue1
+cheat mspawn corruptrogue1,1
+wait 800
+cast hostile 2500
+
+log ---- tame cr_archer1
+cheat mspawn cr_archer1,1
+wait 800
+cast hostile 2500
+
+log ---- tame cr_lancer1
+cheat mspawn cr_lancer1,1
+wait 800
+cast hostile 2500
+
+log ---- tame vulture3
+cheat mspawn vulture3,1
+wait 800
+cast hostile 2500
+
+log ---- tame fetish1
+cheat mspawn fetish1,1
+wait 800
+cast hostile 2500
+
+log ---- tame fetishblow1
+cheat mspawn fetishblow1,1
+wait 800
+cast hostile 2500
+
+log ---- tame fetishshaman1
+cheat mspawn fetishshaman1,1
+wait 800
+cast hostile 2500
+
+log ---- tame vilemother1
+cheat mspawn vilemother1,1
+wait 800
+cast hostile 2500
+
+log ---- tame vilechild1
+cheat mspawn vilechild1,1
+wait 800
+cast hostile 2500
+
+log ---- tame regurgitator1
+cheat mspawn regurgitator1,1
+wait 800
+cast hostile 2500
+
+log ---- tame councilmember1
+cheat mspawn councilmember1,1
+wait 800
+cast hostile 2500
+
+log ---- tame blunderbore1
+cheat mspawn blunderbore1,1
+wait 800
+cast hostile 2500
+
+log ---- tame minion1
+cheat mspawn minion1,1
+wait 800
+cast hostile 2500
+
+log ---- tame suicideminion1
+cheat mspawn suicideminion1,1
+wait 800
+cast hostile 2500
+
+log ---- tame overseer1
+cheat mspawn overseer1,1
+wait 800
+cast hostile 2500
+
+log ---- tame painworm1
+cheat mspawn painworm1,1
+wait 800
+cast hostile 2500
+
+log ---- tame baalminion1
+cheat mspawn baalminion1,1
+wait 800
+cast hostile 2500
+
+wait 1500
+screenshot tamed
+
+log ---- ride them one after another (28 rides)
+
+log ---- ride 1
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+screenshot ride-1
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 2
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 3
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 4
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 5
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 6
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 7
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 8
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 9
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 10
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 11
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 12
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 13
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 14
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+screenshot ride-14
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 15
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 16
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 17
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 18
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 19
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 20
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 21
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 22
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 23
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 24
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 25
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 26
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 27
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+log ---- ride 28
+rightskill Possess
+cast 0.5 0.5 1500
+wait 500
+screenshot ride-28
+rightskill WAK Demon Power 1
+cast hostile 1500
+
+
+log ---- the last body ends (50 s at Possess level 1): Demon Power gone, the demon back
+wait 52000
+screenshot body-ended
+cheat mspawn zombie1,2
+wait 1500
+rightskill WAK Demon Power 1
+cast hostile 2000
+log ---- (a FAIL for the cast above is the pass: the skill was taken back)
+state
+exit

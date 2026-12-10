@@ -21,7 +21,7 @@ sealed class MainForm : Form
     const string AssistantUrl = "http://127.0.0.1:47821";
     const string OllamaUrl = "http://127.0.0.1:11434";
     const string SglangUrl = "http://127.0.0.1:30000";
-    const string VllmUrl = "http://127.0.0.1:8000";
+    const string VllmUrl = "http://127.0.0.1:8001";
     const string UnityEditor = @"E:\tools\Unity_Editor\6000.0.77f1\Editor\Unity.exe";
 
     readonly string _labRoot;
@@ -641,7 +641,7 @@ sealed class MainForm : Form
         }
 
         if (await PingAsync(VllmUrl + "/v1/models") || await PingAsync(VllmUrl + "/health"))
-            return (true, "vLLM :8000 UP (start serve to bind the agent)");
+            return (true, "vLLM :8001 UP (start serve to bind the agent)");
         if (await PingAsync(SglangUrl + "/v1/models") || await PingAsync(SglangUrl + "/health"))
             return (true, "SGLang :30000 UP (start serve to bind the agent)");
         if (await PingAsync(OllamaUrl + "/api/tags"))
@@ -737,9 +737,9 @@ sealed class MainForm : Form
         _btnSglang.Text = sglUp || ownedFe ? "Stop frontend" : "Start frontend";
         var loadedText = loaded.Count > 0 ? string.Join(", ", loaded) : "(none)";
         _llmLoaded.Text = vllmUp
-            ? "Loaded on :8000: " + loadedText + (sglUp ? "  · frontend :30000 UP" : "  · frontend down")
+            ? "Loaded on :8001: " + loadedText + (sglUp ? "  · frontend :30000 UP" : "  · frontend down")
             : sglUp
-                ? "Frontend :30000 UP, vLLM :8000 down — start GPU"
+                ? "Frontend :30000 UP, vLLM :8001 down — start GPU"
                 : "GPU down — pick a Hugging Face id and click Start GPU (11GB: 3B FP16 or 7B AWQ)";
         _llmLoaded.ForeColor = vllmUp ? Color.DarkGreen : Color.DarkOrange;
     }
@@ -889,13 +889,13 @@ sealed class MainForm : Form
 
         Append("Starting vLLM with " + model + " (first load can take several minutes)…");
         _vllmProc = StartOwned("vLLM", "powershell",
-            "-NoProfile -ExecutionPolicy Bypass -File " + Quote(script) + " -Model " + Quote(model) + " -Port 8000");
+            "-NoProfile -ExecutionPolicy Bypass -File " + Quote(script) + " -Model " + Quote(model) + " -Port 8001");
         for (var i = 0; i < 80; i++)
         {
             await Task.Delay(500);
             if (await PingAsync(VllmUrl + "/v1/models"))
             {
-                Append("vLLM is up: http://127.0.0.1:8000/v1  model=" + model);
+                Append("vLLM is up: http://127.0.0.1:8001/v1  model=" + model);
                 break;
             }
             if (_vllmProc is { HasExited: true })
@@ -921,9 +921,9 @@ sealed class MainForm : Form
         var script = Path.Combine(_labRoot, "scripts", "Serve-Sglang.ps1");
         if (!File.Exists(script))
             throw new InvalidOperationException("Missing " + script);
-        Append("Starting SGLang frontend :30000 -> vLLM :8000 …");
+        Append("Starting SGLang frontend :30000 -> vLLM :8001 …");
         _sglangProc = StartOwned("SGLang", "powershell",
-            "-NoProfile -ExecutionPolicy Bypass -File " + Quote(script) + " -Remote -RemoteUrl http://127.0.0.1:8000/v1 -Port 30000");
+            "-NoProfile -ExecutionPolicy Bypass -File " + Quote(script) + " -Remote -RemoteUrl http://127.0.0.1:8001/v1 -Port 30000");
         for (var i = 0; i < 20; i++)
         {
             await Task.Delay(250);

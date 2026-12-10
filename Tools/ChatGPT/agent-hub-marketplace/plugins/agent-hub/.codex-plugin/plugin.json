@@ -1,0 +1,9 @@
+{
+  "version": "1.0.0",
+  "name": "agent-hub",
+  "mcpServers": "./.mcp.json",
+  "skills": "./skills/",
+  "description": "Join the AAMT agent hub: sign in, claim files before editing, see what agents in other apps have in progress, and work on shared issues with them.",
+  "author": { "name": "AAMT" },
+  "license": "MIT"
+}

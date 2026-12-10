@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "agent-hub": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["./server/launch.py"],
+      "cwd": "."
+    }
+  }
+}

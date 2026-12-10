@@ -18,7 +18,7 @@
 
 **Desktop:** double-click `QudLab.bat` (Start serve + Ask / Scan all / Fix / Sim+Ask).
 
-GPU inference runs in **WSL vLLM** (`http://127.0.0.1:8000/v1`). SGLang does **not** merge with vLLM and does **not** take `sglang serve --remote` as an upstream flag. Qud Lab’s `qudlab sglang serve --remote` is a **Windows OpenAI frontend** on `:30000` that forwards to vLLM (real `sglang_router --backend openai` if installed, otherwise the bundled proxy). Cursor / CortexIDE / LM Studio can point at `:30000`; `QUDLAB_LLM_BACKEND=auto` prefers vLLM `:8000` directly.
+GPU inference runs in **WSL vLLM** (`http://127.0.0.1:8001/v1`). SGLang does **not** merge with vLLM and does **not** take `sglang serve --remote` as an upstream flag. Qud Lab’s `qudlab sglang serve --remote` is a **Windows OpenAI frontend** on `:30000` that forwards to vLLM (real `sglang_router --backend openai` if installed, otherwise the bundled proxy). Cursor / CortexIDE / LM Studio can point at `:30000`; `QUDLAB_LLM_BACKEND=auto` prefers vLLM `:8001` directly.
 
 ```powershell
 cd "D:\games\Ai assisted toolkit\Tools\Qud\QudLab"

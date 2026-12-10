@@ -3,7 +3,7 @@
 
 SGLang's `sglang serve` does not take `--remote`. This stdlib proxy is the
 Windows frontend so Cursor / CortexIDE / Qud Lab / LM Studio can speak
-http://127.0.0.1:30000/v1 while vLLM does GPU inference on :8000.
+http://127.0.0.1:30000/v1 while vLLM does GPU inference on :8001.
 
 Cursor Agent traffic is passed through (full messages + summaries + tools)
 to vLLM. A gather-then-answer loop is only for Cortex/LM Studio chats that
@@ -110,7 +110,7 @@ def normalize_openai_path(path: str) -> str:
 
 
 def split_backend(url: str) -> tuple[str, int, bool, str]:
-    raw = url.strip() or "http://127.0.0.1:8000/v1"
+    raw = url.strip() or "http://127.0.0.1:8001/v1"
     if "://" not in raw:
         raw = "http://" + raw
     parsed = urlparse(raw)
@@ -127,11 +127,11 @@ def main() -> int:
     p = argparse.ArgumentParser(description="OpenAI reverse proxy to vLLM")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=30000)
-    p.add_argument("--remote", default="http://127.0.0.1:8000/v1")
+    p.add_argument("--remote", default="http://127.0.0.1:8001/v1")
     p.add_argument(
         "--models-from",
         default="",
-        help="GET /v1/models from this OpenAI URL instead of --remote (vLLM :8000). sglang_router openai backend always lists id=unknown.",
+        help="GET /v1/models from this OpenAI URL instead of --remote (vLLM :8001). sglang_router openai backend always lists id=unknown.",
     )
     p.add_argument("--model-name", default="")
     p.add_argument(
@@ -698,7 +698,7 @@ def main() -> int:
         print("generated new key           replace dummy local-vllm in Cursor Settings", flush=True)
     print("Cursor Agent                 pass-through (summaries + tools kept)", flush=True)
     print("Cortex/LM Studio loop        only when the client sent no tools", flush=True)
-    print("Cursor Models URL            http://%s:%s/v1  (not :8000)" % listen, flush=True)
+    print("Cursor Models URL            http://%s:%s/v1  (not :8001)" % listen, flush=True)
     httpd = ThreadingHTTPServer(listen, Handler)
     try:
         httpd.serve_forever()

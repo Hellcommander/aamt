@@ -168,11 +168,30 @@ The agent's own loop (not only the Claude Code engine) can use MCP servers over 
 
 Servers come from `mcpServers` (same shape as `~/.cursor/mcp.json` / `~/.claude.json`), optionally from those two files (`mcpImport`), and **REA** (Reverse Engineer Anything, MIT) is added as `rea` when it is installed under `thirdPartyDir` or the workspace's `Tools\Shared\third_party` (`mcpAutoRea`; needs Node 22.19+, or set `mcpNodePath`). A server starts on first use, answers `roots/list` with the workspace folders, restarts once after a crash, and is stopped with the extension. `mcpMode` runs calls freely (`auto`), asks first (`confirm`) or refuses them (`off`); Stop and `mcpTimeoutSec` end a call that hangs. HTTP / SSE servers are skipped with a note. Chats on the Claude Code engine use Claude Code's own MCP configuration instead.
 
+### Agent hub
+
+The toolkit's agent hub (`Tools\Common\agent_hub.py`, see `Tools\Common\AGENT_HUB.md`) is where agents in every app sign in, claim the files they change and see each other's unfinished work. The bridge looks for it instead of assuming it: the `agentHubScript` setting, then an `agent-hub` MCP entry (the bridge's `mcpServers`, `~/.cortexide/mcp.json`, `~/.cursor/mcp.json`, `~/.claude.json`), then the script in a workspace folder or one of its parents. Only a script that exists on disk counts. With no hub, or `agentHub` set to `off`, nothing changes.
+
+When the hub is found:
+
+- Each chat signs in as `cortex-<model>-<chat id>` when a turn starts, with the client `CortexIDE` and the chat's title, so agents in other apps see `CortexIDE chat "<title>"` next to its claims and edits. Its prompt says who else is active (by app and chat title), what they have unlanded, and which shared issues are open.
+- Issues (`issue_list`, `issue_join`, `issue_comment`, `issue_update`, `issue_open`) let the chat work on a problem with other agents; a fix it finishes goes to another agent for review.
+- Before an edit, the file is claimed on the hub for the chat (after the check between chats in this app). If another agent holds it, the edit is refused, the model is told who holds it and how to read their edits or write to them, and the holder is told the chat asked. Files outside every hub project are not checked. Claims last 60 minutes after the chat's last contact, so its uncommitted edits stay attributed to it.
+- The hub is added as MCP server `agent-hub` for `McpTools` / `McpCall` (FormID blocks, the `game` slot, messages, `changes`); the chat's name is filled in.
+- Unread hub messages and other agents' new unlanded work are added to the next edit result.
+- At startup the `agent-hub` entry is added to `~/.cortexide/mcp.json` when missing and repaired when it points at a script that is gone. An entry that works, or that you switched off, is left alone. The file is only rewritten when something changed, and an unreadable one is copied to `mcp.json.unreadable-<time>` before it is replaced.
+
+**Chat co-op (`/chatcoop`).** `/chatcoop on`, `/chatcoop off` and `/chatcoop status` are answered by the panel itself from the hub (also `/chatcoop off cursor`, `/chatcoop on chatgpt until 2027-01-08` for another app). While it is on for CortexIDE, each chat signs in as an advisor from its next message: the prompt tells the model first thing to give advice and ideas only, and an edit is held back with that reason. Local models are good for ideas and weak at real code; this is the switch between the two uses.
+
+**Someone else's hub.** Set `agentHubUrl` (for example `http://192.168.1.20:8765/mcp`) and `agentHubToken` (or the `AGENT_HUB_TOKEN` environment variable) to join a hub on another person's machine with the token they gave you. Chats then sign in as that token's person, the same claims and refusals apply, and hub tools reach the model through a small relay (`lib/hub-proxy.js`), limited to coordination: no commits or commands on the other machine. That hub cannot see your disk, so the bridge reports each file a chat starts changing, and at the end of the turn its diff (`git diff HEAD`). Hub projects are matched to your folders by `agentHubProjects`, or by a workspace folder named like the project's repository.
+
+A hub that fails or times out (8 s) never blocks an edit: the turn says so once and runs without it, and the link waits a minute before trying again. Chats on the Claude Code engine are not covered here; Claude Code reaches the hub through its own MCP configuration.
+
 **Optional libraries**: `Tools\Fetch-ThirdParty.ps1 -AgentBridge` installs `rea-agents` and `pdfjs-dist` into `Tools\Shared\third_party\node\node_modules` (gitignored; see `THIRD_PARTY.md`). They are loaded at run time and never bundled into the VSIX; `thirdPartyDir` points elsewhere if you keep them outside the workspace. 7-Zip is used as an installed program (`%ProgramFiles%\7-Zip\7z.exe` or PATH). Add `-BuildRea` to build the REA clone from source instead (`npm ci`, `npm run build`, the prebuilt Windows addon copied from the same-version package because it only builds on Linux/MinGW, `npm link` for a global `rea`); the bridge then uses the clone. For Ghidra-backed native analysis set the user variables `GHIDRA_INSTALL_DIR`, `JAVA_HOME` (JDK 21+) and optionally `REA_ANALYSIS_PROVIDER=ghidra`, restart CortexIDE, and check with `rea doctor --provider ghidra`.
 
 ### Backends
 
-**Model** picks the backend and model. `auto` tries vLLM (`:30000` Qud Lab router, then `:8000`), then Ollama (`:11434`), then Claude if credentials are set. For vLLM the bearer key comes from `%LOCALAPPDATA%\QudLab\vllm-proxy-key.txt` unless `localAgentBridge.agent.apiKey` is set. Ollama uses its native `/api/chat` so `num_ctx` is honoured; its `/v1` endpoint is stuck at the server default context.
+**Model** picks the backend and model. `auto` tries vLLM (`:30000` Qud Lab router, then `:8001`), then Ollama (`:11434`), then Claude if credentials are set. For vLLM the bearer key comes from `%LOCALAPPDATA%\QudLab\vllm-proxy-key.txt` unless `localAgentBridge.agent.apiKey` is set. Ollama uses its native `/api/chat` so `num_ctx` is honoured; its `/v1` endpoint is stuck at the server default context.
 
 #### Claude Code engine
 
@@ -268,6 +287,12 @@ The `local-agent-bridge` MCP server (`list_skills`, `read_skill`, `match_skills`
 | `localAgentBridge.agent.mcpNodePath` | | node used for REA (empty = PATH) |
 | `localAgentBridge.agent.mcpMode` | `auto` | `auto` / `confirm` / `off` for `McpCall` |
 | `localAgentBridge.agent.mcpTimeoutSec` | `300` | per MCP call |
+| `localAgentBridge.agent.agentHub` | `auto` | `auto`: join the agent hub when it is found; `off`: never contact it |
+| `localAgentBridge.agent.agentHubScript` | | full path of `agent_hub.py` (empty = find it) |
+| `localAgentBridge.agent.agentHubPython` | | Python used to run it (empty = its MCP entry's, else PATH) |
+| `localAgentBridge.agent.agentHubUrl` | | join a hub on another person's machine at this address |
+| `localAgentBridge.agent.agentHubToken` | | the token they gave you (empty = `AGENT_HUB_TOKEN`) |
+| `localAgentBridge.agent.agentHubProjects` | `{}` | hub project name → your local folder |
 | `localAgentBridge.agent.steerDefault` | `steer` | what Enter does while a chat works: `steer` / `queue` |
 | `localAgentBridge.agent.permissions` | `[]` | allow / ask / deny rules, last match wins |
 | `localAgentBridge.agent.instructions` | `[]` | extra instruction files or globs |
@@ -291,7 +316,7 @@ Needs Node.js (for the tests, `npx` and the MCP server) and CortexIDE at `D:\too
 | Test | `node test/run.js` (or `node test/run.js mcp` for one file) |
 | Package | `.\Build-Vsix.ps1` → `local-agent-bridge-<version>.vsix` |
 | Install | close CortexIDE, then `.\Install-Vsix.ps1` (or `.\Install-Vsix.ps1 -Build`) |
-| Live agent run | `node test/run.js --e2e qwen2.5-coder:7b` (needs Ollama or vLLM running); `AGENT_PROVIDER=anthropic node test/e2e.js claude-sonnet-5-5` for Claude (needs `ANTHROPIC_API_KEY`) |
+| Live agent run | `node test/run.js --e2e qwen2.5-coder:7b` (needs Ollama or vLLM running); `AGENT_PROVIDER=anthropic node test/e2e.js claude-sonnet-5-5` for Claude (needs `ANTHROPIC_API_KEY`). Set `AGENT_HUB=remote` for a two-person run (the chat joins another person's hub over HTTP with a token, fixes the bug in its own clone, reports on a shared issue and asks for review). Set `AGENT_HUB=1` to run the same turn joined to the agent hub (throwaway hub state; checks the edited file is claimed for the chat and a file another agent holds is untouched) |
 
 - `Build-Vsix.ps1` downloads React 18.3.1 (`media\react*.production.min.js`, MIT, Meta) from unpkg if missing and checks the SHA-256. Those two files are third-party, so they are gitignored (see `THIRD_PARTY.md` at the repo root). It runs the tests, then `npx @vscode/vsce package --no-dependencies`. `-SkipTests` skips the tests.
 - `Install-Vsix.ps1` refuses to run while CortexIDE is open. It backs up installed copies to `%USERPROFILE%\.cortexide\extension-backups`, uninstalls the pre-rename `arend.cursor-agent-bridge`, drops its `cursor-bridge` entry from `mcp.json`, and runs `cortexide.cmd --install-extension <vsix> --force`. `-ExtensionsDir <folder>` installs somewhere else instead, which lets you try an install while CortexIDE is open.

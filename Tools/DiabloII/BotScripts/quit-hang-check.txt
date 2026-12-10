@@ -1,0 +1,8 @@
+# Quit-hang check: enter a game, stand still, quit. Nothing cast. About a minute.
+# Does the game exit cleanly afterwards? Evidence: Windows Application log (AppHangB1), the launcher's TIMEOUT line.
+waitfor menu 180000
+ui MainMenuHD:Play
+waitfor game 180000
+wait 8000
+state
+exit

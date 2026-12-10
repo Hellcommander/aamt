@@ -1,6 +1,6 @@
 param(
     [string]$Model = $(if ($env:QUDLAB_VLLM_MODEL) { $env:QUDLAB_VLLM_MODEL } elseif ($env:QUDLAB_HF_MODEL) { $env:QUDLAB_HF_MODEL } else { "Qwen/Qwen2.5-Coder-7B-Instruct-AWQ" }),
-    [int]$Port = 8000,
+    [int]$Port = 8001,
     [string]$ExtraArgs = ""
 )
 

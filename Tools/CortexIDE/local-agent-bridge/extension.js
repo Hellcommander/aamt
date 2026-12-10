@@ -9,6 +9,7 @@ const { CanvasEditorProvider } = require("./lib/canvas-editor");
 const { importChatFile, listImported, agentPrompt } = require("./lib/import-chat");
 const { AgentViewProvider } = require("./lib/agent-view");
 const { HomeTab } = require("./lib/home-tab");
+const agentHub = require("./lib/agent-hub");
 
 function folders() {
   return (vscode.workspace.workspaceFolders || []).map((f) => f.uri.fsPath);
@@ -127,7 +128,10 @@ async function doSync(context, getState, setState) {
   const mcpPath = path.join(home(), ".cortexide", "mcp.json");
   const failed = [];
   try {
-    mergeMcp(mcpPath, context.extensionPath, roots);
+    const hubOn = cfg().get("agent.agentHub", "auto") !== "off";
+    mergeMcp(mcpPath, context.extensionPath, roots, {
+      hub: hubOn ? agentHub.find({ setting: cfg().get("agent.agentHubScript", ""), python: cfg().get("agent.agentHubPython", ""), specs: cfg().get("agent.mcpServers", {}) || {}, roots }) : null,
+    });
   } catch (e) {
     failed.push(`${mcpPath}: ${e.message || e}`);
   }
@@ -150,18 +154,47 @@ async function doSync(context, getState, setState) {
   return { ...state, last, skipped, failed };
 }
 
-/** @param {string|string[]} workspaceRoots  every open root; mcp-server.js splits the env var on ";" */
-function mergeMcp(mcpPath, extDir, workspaceRoots) {
+/**
+ * Write this extension's server into CortexIDE's mcp.json, leaving every other server as it is.
+ * The file is shared: other tools (the agent hub, code-canvas) keep their entries there.
+ * @param {string|string[]} workspaceRoots  every open root; mcp-server.js splits the env var on ";"
+ * @param {{hub?: {python:string, script:string}|null}} [o] hub: the agent hub found on this machine.
+ *   Its "agent-hub" entry is added when missing and repaired when it points at a script that is gone;
+ *   an entry that works, or that the user switched off, is not touched.
+ */
+function mergeMcp(mcpPath, extDir, workspaceRoots, o = {}) {
   let json = { mcpServers: {} };
+  let before = "";
   if (exists(mcpPath)) {
     try {
+      before = fs.readFileSync(mcpPath, "utf8");
       // Strip a UTF-8 BOM: PowerShell 5.1 (Set-Content -Encoding UTF8) writes one and JSON.parse rejects it.
-      json = JSON.parse(fs.readFileSync(mcpPath, "utf8").replace(/^\uFEFF/, ""));
+      json = JSON.parse(before.replace(/^\uFEFF/, ""));
     } catch {
+      // Unreadable (half-written or hand-broken). Starting over drops every other tool's server,
+      // so keep a copy the user can recover them from.
+      try {
+        fs.copyFileSync(mcpPath, mcpPath + ".unreadable-" + new Date().toISOString().replace(/[^0-9]/g, "").slice(0, 14));
+      } catch {
+        /* the copy is a courtesy */
+      }
       json = { mcpServers: {} };
     }
   }
-  json.mcpServers = json.mcpServers || {};
+  if (!json || typeof json !== "object" || Array.isArray(json)) json = { mcpServers: {} };
+  if (!json.mcpServers || typeof json.mcpServers !== "object") json.mcpServers = {};
+  if (o.hub) {
+    const key = Object.keys(json.mcpServers).find((k) => k.toLowerCase() === agentHub.SERVER);
+    const cur = key ? json.mcpServers[key] : null;
+    const off = cur && (cur.disabled === true || cur.enabled === false);
+    const spec = cur ? agentHub.fromSpec(cur) : null;
+    const works = spec && exists(spec.script);
+    // Missing, or it names an agent_hub.py that no longer exists: point it at the one found.
+    if (!cur || (!off && spec && !works)) {
+      const s = agentHub.mcpSpec(o.hub);
+      json.mcpServers[key || agentHub.SERVER] = { command: s.command, args: s.args };
+    }
+  }
   // Entry written by builds before the rename; it points at the old extension folder.
   const legacy = json.mcpServers["cursor-bridge"];
   if (legacy && /cursor-agent-bridge/i.test(JSON.stringify(legacy.args || []))) delete json.mcpServers["cursor-bridge"];
@@ -172,8 +205,10 @@ function mergeMcp(mcpPath, extDir, workspaceRoots) {
       AGENT_BRIDGE_WORKSPACE: [].concat(workspaceRoots || []).filter(Boolean).join(";"),
     },
   };
+  const text = JSON.stringify(json, null, 2);
+  if (text === before) return; // nothing changed: leave the file (and its timestamp) alone
   fs.mkdirSync(path.dirname(mcpPath), { recursive: true });
-  fs.writeFileSync(mcpPath, JSON.stringify(json, null, 2), "utf8");
+  fs.writeFileSync(mcpPath, text, "utf8");
 }
 
 function activate(context) {
@@ -486,4 +521,4 @@ function deactivate() {
   }
 }
 
-module.exports = { activate, deactivate };
+module.exports = { activate, deactivate, mergeMcp };

@@ -1,9 +1,9 @@
 namespace QudLab.Ai;
 
 /// <summary>
-/// Picks vLLM (Hugging Face models on :8000), SGLang (:30000), or Ollama (:11434).
+/// Picks vLLM (Hugging Face models on :8001), SGLang (:30000), or Ollama (:11434).
 /// <c>QUDLAB_LLM_BACKEND</c>: <c>auto</c> (default), <c>vllm</c>, <c>sglang</c> / <c>sglang-vllm</c>, <c>ollama</c>.
-/// Auto prefers vLLM (:8000), then the SGLang frontend (:30000), then Ollama.
+/// Auto prefers vLLM (:8001), then the SGLang frontend (:30000), then Ollama.
 /// <c>sglang</c> is the Windows OpenAI frontend that can proxy vLLM — they do not merge into one runtime.
 /// </summary>
 public static class LlmClientFactory

@@ -16,7 +16,7 @@ const PROVIDERS = {
   vllm: {
     id: "vllm",
     label: "vLLM",
-    urls: ["http://127.0.0.1:30000/v1", "http://127.0.0.1:8000/v1"],
+    urls: ["http://127.0.0.1:30000/v1", "http://127.0.0.1:8001/v1"],
     preferred: ["local-qwen-3b", "Qwen/Qwen2.5-Coder-7B-Instruct-AWQ", "Qwen/Qwen2.5-3B-Instruct"],
     defaultCtx: 32768,
   },

@@ -1,0 +1,144 @@
+{
+ "name": "Thornbear (Quill Rat Druid form, own body)",
+ "notes": [
+  "Written by QuillRatDruid\\dev\thornbear_preset.py; edit that script, not this file.",
+  "Body: the user's concept el2 (ElevenLabs) -> TRELLIS 1536 -> mantle quills x2 -> UniRig + 8 AI clips -> dev\thornbear_body.py (quill patches, barbed tips, concept eyes, 18 coded clips). No stock monster asset in its lineage.",
+  "template sandleaper1: only the file format, definition layout, material slot and LOD file count (MeshImport donor-free mode)."
+ ],
+ "variants": [
+  {
+   "name": "qr_thornbear",
+   "template": "sandleaper1",
+   "scale": 1.0,
+   "import": {
+    "mesh": "C:\\Users\\Arend\\AppData\\Local\\D2RModAssets\\bodies\\QuillRatDruid\\concepts\\qr_thornbear_body.glb",
+    "scale": 10.0,
+    "normal": "from_albedo",
+    "texture_size": 2048,
+    "modes": {
+     "NU": "neutral",
+     "WL": "walk",
+     "RN": "run",
+     "GH": "gethit",
+     "A1": "attack1",
+     "A2": "attack2",
+     "BL": "block",
+     "SC": "cast",
+     "DT": "death",
+     "DD": "dead",
+     "S1": "skill1",
+     "S2": "skill2",
+     "S3": "charge",
+     "S4": "skill4",
+     "KB": "knockback"
+    }
+   },
+   "animations": [
+    {
+     "name": "neutral",
+     "base": "neutral"
+    },
+    {
+     "name": "walk",
+     "base": "walk"
+    },
+    {
+     "name": "gethit",
+     "base": "gethit"
+    },
+    {
+     "name": "attack1",
+     "base": "attack1"
+    },
+    {
+     "name": "attack2",
+     "base": "attack2"
+    },
+    {
+     "name": "death",
+     "base": "death"
+    },
+    {
+     "name": "skill4",
+     "base": "skill4"
+    },
+    {
+     "name": "dead",
+     "base": "dead"
+    },
+    {
+     "name": "knockback",
+     "base": "knockback"
+    },
+    {
+     "name": "run",
+     "base": "run"
+    },
+    {
+     "name": "block",
+     "base": "block"
+    },
+    {
+     "name": "cast",
+     "base": "cast"
+    },
+    {
+     "name": "skill1",
+     "base": "skill1"
+    },
+    {
+     "name": "skill2",
+     "base": "skill2"
+    },
+    {
+     "name": "charge",
+     "base": "charge"
+    },
+    {
+     "name": "skill3",
+     "base": "skill3"
+    },
+    {
+     "name": "combo",
+     "base": "combo"
+    },
+    {
+     "name": "leap_windup",
+     "base": "leap_windup"
+    },
+    {
+     "name": "leap_air",
+     "base": "leap_air"
+    },
+    {
+     "name": "leap_land",
+     "base": "leap_land"
+    },
+    {
+     "name": "leap_land_attack",
+     "base": "leap_land_attack"
+    },
+    {
+     "name": "throw",
+     "base": "throw"
+    },
+    {
+     "name": "double_throw",
+     "base": "double_throw"
+    },
+    {
+     "name": "spin",
+     "base": "spin"
+    },
+    {
+     "name": "teleport",
+     "base": "teleport"
+    },
+    {
+     "name": "kick",
+     "base": "kick"
+    }
+   ]
+  }
+ ]
+}

@@ -238,7 +238,7 @@ static class Program
         if (string.Equals(llm.Backend, "vllm", StringComparison.OrdinalIgnoreCase))
             Console.WriteLine("  Hugging Face slot: qudlab vllm serve --model org/name   (or D:\\tools\\vllm\\vllm-serve.bat)");
         else if (string.Equals(llm.Backend, "sglang", StringComparison.OrdinalIgnoreCase))
-            Console.WriteLine("  SGLang frontend: qudlab sglang serve --remote   (vLLM on :8000)");
+            Console.WriteLine("  SGLang frontend: qudlab sglang serve --remote   (vLLM on :8001)");
         else
             Console.WriteLine("  Prefer vLLM: qudlab vllm serve --model Qwen/Qwen2.5-3B-Instruct");
         Console.WriteLine("Hot-switch mod: POST /project/set {\"query\":\"Broodmother\"}  or  qudlab project set \"Blink\"");
@@ -709,7 +709,7 @@ static class Program
                     ?? Environment.GetEnvironmentVariable("QUDLAB_VLLM_MODEL")
                     ?? Environment.GetEnvironmentVariable("QUDLAB_HF_MODEL")
                     ?? "Qwen/Qwen2.5-Coder-7B-Instruct-AWQ";
-        var port = GetInt(args, "--port", 8000);
+        var port = GetInt(args, "--port", 8001);
         var extra = GetOption(args, "--extra") ?? "";
         var psi = new System.Diagnostics.ProcessStartInfo
         {
@@ -756,7 +756,7 @@ static class Program
         var remoteUrl = ParseRemoteUrl(args)
                         ?? Environment.GetEnvironmentVariable("QUDLAB_VLLM_URL")
                         ?? Environment.GetEnvironmentVariable("VLLM_URL")
-                        ?? "http://127.0.0.1:8000/v1";
+                        ?? "http://127.0.0.1:8001/v1";
         if (!remoteUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
             !remoteUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             remoteUrl = "http://" + remoteUrl;
@@ -810,7 +810,7 @@ static class Program
                 continue;
             if (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
                 return args[i + 1];
-            return "http://127.0.0.1:8000/v1";
+            return "http://127.0.0.1:8001/v1";
         }
         return null;
     }
@@ -1245,8 +1245,8 @@ static class Program
               ai|ollama|sglang|vllm scan [prompt]
               ai|ollama|sglang|vllm fix [--no-apply] [prompt]
               ai|ollama|sglang|vllm analyze [--turns N] [--blueprint Name] [prompt]
-              vllm serve [--model org/name] [--port 8000] [--extra "…"]
-                                             Launch vLLM 0.29 in WSL (GPU OpenAI API :8000)
+              vllm serve [--model org/name] [--port 8001] [--extra "…"]
+                                             Launch vLLM 0.29 in WSL (GPU OpenAI API :8001)
               vllm list|status|stop
               vllm swap --model org/name [--frontend]
                                              Stop current weights and load another HF id (11GB: one at a time)
@@ -1256,7 +1256,7 @@ static class Program
                                              Shelve -> swap to 64k Coder-7B-AWQ -> next turn unshelves
               vllm unshelve                    Print / consume pending shelved context
               sglang serve [--remote [URL]] [--port 30000] [--model NAME]
-                                             Windows OpenAI frontend to vLLM :8000 (default)
+                                             Windows OpenAI frontend to vLLM :8001 (default)
               sglang serve --local --model org/name [--port 30000]
                                              Local SGLang GPU engine (not recommended on Turing)
 
@@ -1270,8 +1270,8 @@ static class Program
                  # or Swap-Vllm.bat swap Qwen/Qwen2.5-3B-Instruct --frontend
                  # GUI: QudLab.bat → pick model → Swap model
               2b) qudlab sglang serve --remote
-                 # Windows :30000 -> vLLM :8000 (Cursor / LM Studio / QUDLAB_SGLANG_URL)
-                 # auto prefers vLLM :8000 directly, then SGLang :30000, then Ollama
+                 # Windows :30000 -> vLLM :8001 (Cursor / LM Studio / QUDLAB_SGLANG_URL)
+                 # auto prefers vLLM :8001 directly, then SGLang :30000, then Ollama
               3) POST /project/set {"query":"Broodmother"}  or  qudlab project set \"Blink\"
               4) Unity/GUI mod picker — hot switch without restart
               5) GET /logs/game?kind=threading  after in-game repro (ThreadingAPI action log)
@@ -1297,7 +1297,7 @@ static class Program
         backend.Equals("vllm", StringComparison.OrdinalIgnoreCase)
             ? "Start: qudlab vllm serve --model " + model
             : backend.Equals("sglang", StringComparison.OrdinalIgnoreCase)
-                ? "Start: qudlab sglang serve --remote  (vLLM backend on :8000)"
+                ? "Start: qudlab sglang serve --remote  (vLLM backend on :8001)"
                 : "Start Ollama, or: qudlab vllm serve --model Qwen/Qwen2.5-3B-Instruct";
 
     static string[] GetAllOptions(string[] args, string name)

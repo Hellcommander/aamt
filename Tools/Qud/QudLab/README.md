@@ -113,7 +113,7 @@ Env override: `QUDLAB_QUD_PATH`.
 Cache auto-rebuilds when missing/stale. Cursor and the local LLM share the same localhost cache.
 Unity may LoadFrom install Managed for a restricted object-host spike; it never copies those DLLs into the project.
 
-GPU path (preferred): **vLLM in WSL** on `:8000`, optional **SGLang frontend** on `:30000` (`qudlab sglang serve --remote`). They do not merge into one runtime. 11 GB 2080 Ti (+~2 GB Cursor): **Qwen2.5-Coder-7B-Instruct-AWQ** at 64k with `--swap-space` for KV→RAM (or dense 3B FP16 if you need lower VRAM). WSL2 serve sets `VLLM_USE_V2_MODEL_RUNNER=0` so `UVA is not available` does not crash EngineCore. Ollama remains a fallback (`qwen3:8b`, `deepseek-r1:7b`). Env: `QUDLAB_LLM_BACKEND`, `QUDLAB_VLLM_URL`, `QUDLAB_SGLANG_URL`, `OLLAMA_HOST`, `VLLM_MAX_MODEL_LEN`, `VLLM_SWAP_SPACE`, `VLLM_GPU_UTIL`.
+GPU path (preferred): **vLLM in WSL** on `:8001`, optional **SGLang frontend** on `:30000` (`qudlab sglang serve --remote`). They do not merge into one runtime. 11 GB 2080 Ti (+~2 GB Cursor): **Qwen2.5-Coder-7B-Instruct-AWQ** at 64k with `--swap-space` for KV→RAM (or dense 3B FP16 if you need lower VRAM). WSL2 serve sets `VLLM_USE_V2_MODEL_RUNNER=0` so `UVA is not available` does not crash EngineCore. Ollama remains a fallback (`qwen3:8b`, `deepseek-r1:7b`). Env: `QUDLAB_LLM_BACKEND`, `QUDLAB_VLLM_URL`, `QUDLAB_SGLANG_URL`, `OLLAMA_HOST`, `VLLM_MAX_MODEL_LEN`, `VLLM_SWAP_SPACE`, `VLLM_GPU_UTIL`.
 
 ## Safety
 

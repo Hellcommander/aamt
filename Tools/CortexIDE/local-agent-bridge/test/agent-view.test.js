@@ -603,3 +603,106 @@ test("a chat can work in another folder from this window: its tools, prompt and 
   assert.strictEqual(provider.activeId, c.id);
   assert.ok(provider.attached().has(c.id));
 });
+
+test("agent hub: a chat signs in, its prompt says so, a file another app's agent holds is refused, hub notes follow an edit", async () => {
+  const heldFile = path.join(ws, "hub-held.txt");
+  const freeFile = path.join(ws, "hub-free.txt");
+  const calls = [];
+  let notes = ["2 unread agent-hub message(s) for you: read them with McpCall agent-hub inbox."];
+  const realLink = provider.hubLink;
+  provider.hubLink = () => ({
+    python: "python",
+    script: "agent_hub.py",
+    signIn: async (agent, info) => {
+      calls.push(["sign_in", agent, info.model, info.title]);
+      return { other_active_agents: [{ agent: "claude-spells", task: "charge mode" }] };
+    },
+    projects: () => [{ name: "demo", repo: ws }],
+    claimFile: (agent, abs) => {
+      calls.push(["claim", agent, path.basename(abs)]);
+      return abs === heldFile ? "hub-held.txt is claimed on the agent hub by claude-spells (charge mode). Do not edit it." : "";
+    },
+    takeNotes: () => {
+      const n = notes;
+      notes = [];
+      return n;
+    },
+  });
+  after(() => (provider.hubLink = realLink));
+  const s = provider.createSession({ model: "m-h" });
+  const seen = [];
+  scripted.set("m-h", [
+    (req) => (seen.push(req), callTool("Write", { path: heldFile, contents: "mine\n" })),
+    (req) => (seen.push(req), callTool("Write", { path: freeFile, contents: "ok\n" })),
+    (req) => (seen.push(req), callTool("attempt_completion", { summary: "wrote the free file, left the held one" })),
+  ]);
+  await provider.send("write both files", s.id);
+
+  const me = calls[0][1];
+  assert.deepStrictEqual(calls[0], ["sign_in", me, "m-h", "write both files"], "the chat signs in under its title");
+  assert.match(me, /^cortex-m-h-[a-z0-9]{1,6}$/);
+  const system = JSON.stringify(seen[0].messages[0]);
+  assert.ok(system.includes("signed in as \\\"" + me), "the prompt names the chat on the hub");
+  assert.ok(system.includes("claude-spells, doing: charge mode"), "and who else is working");
+  assert.ok(!fs.existsSync(heldFile), "the held file is not written");
+  assert.ok(JSON.stringify(seen[1].messages).includes("claimed on the agent hub by claude-spells"), "the model is told who holds it");
+  assert.strictEqual(fs.readFileSync(freeFile, "utf8"), "ok\n");
+  assert.ok(JSON.stringify(seen[2].messages).includes("[agent hub] 2 unread agent-hub message(s)"), "hub notes ride on the edit result");
+  assert.deepStrictEqual(calls.filter((c) => c[0] === "claim").map((c) => c[2]), ["hub-held.txt", "hub-free.txt"]);
+});
+
+test("agent hub: one that does not answer is reported once and the turn runs without it", async () => {
+  const f = path.join(ws, "hub-down.txt");
+  const realLink = provider.hubLink;
+  let claimed = 0;
+  provider.hubLink = () => ({
+    python: "python",
+    script: "agent_hub.py",
+    signIn: async () => {
+      throw new Error("agent hub: timed out");
+    },
+    projects: () => [],
+    claimFile: () => (claimed++, "should not be asked"),
+    takeNotes: () => [],
+  });
+  after(() => (provider.hubLink = realLink));
+  const s = provider.createSession({ model: "m-d" });
+  let system = "";
+  scripted.set("m-d", [
+    (req) => ((system = JSON.stringify(req.messages[0])), callTool("Write", { path: f, contents: "x\n" })),
+    () => callTool("attempt_completion", { summary: "wrote it" }),
+  ]);
+  posted.length = 0;
+  await provider.send("write the file", s.id);
+  assert.strictEqual(fs.readFileSync(f, "utf8"), "x\n");
+  assert.strictEqual(claimed, 0);
+  assert.ok(!system.includes("Agent hub (shared workspace)"));
+  assert.ok(posted.some((m) => /Agent hub did not answer/.test(JSON.stringify(m))), "the user is told");
+});
+
+test("/chatcoop is answered by the panel from the agent hub, without a model turn", async () => {
+  const realLink = provider.hubLink;
+  const asked = [];
+  provider.hubLink = () => ({
+    python: "python",
+    script: "agent_hub.py",
+    callAsync: async (tool, args) => {
+      asked.push([tool, args.state, args.client, args.until]);
+      return { this_client: "chat co-op is ON for CortexIDE: its chats give advice and ideas only and edit nothing", profiles: [{ client: "ChatGPT", chat_coop: "on", when_on: "zip" }, { client: "CortexIDE", chat_coop: "on", when_on: "ideas only" }] };
+    },
+  });
+  after(() => (provider.hubLink = realLink));
+  const s = provider.createSession({ model: "m-coop" });
+  const before = provider.runs.size;
+  posted.length = 0;
+  await provider.send("/chatcoop on until 2027-01-08", s.id);
+  assert.deepStrictEqual(asked, [["chatcoop", "on", "CortexIDE", "2027-01-08"]]);
+  assert.strictEqual(provider.runs.size, before, "no turn was started");
+  const shown = posted.filter((m) => m.type === "status").map((m) => m.text).join("\n");
+  assert.ok(shown.includes("Chat co-op is ON for CortexIDE") && shown.includes("- ChatGPT: on") && shown.includes("next message"), shown);
+
+  provider.hubLink = () => null;
+  posted.length = 0;
+  await provider.send("/chatcoop", s.id);
+  assert.ok(posted.some((m) => /needs the agent hub/.test(String(m.text))), "with no hub it says so");
+});

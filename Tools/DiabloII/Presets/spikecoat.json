@@ -1,0 +1,60 @@
+{
+ "name": "Spikecoat (Quill Rat Druid pack summon, own body)",
+ "notes": [
+  "Written for QuillRatDruid (dev\thornbear_body.py with QR_CREATURE=pack makes the body).",
+  "Body: local SD 3.5 picture p4733 -> TRELLIS -> UniRig + 8 AI clips -> quill patches, barbed tips, eyes. No stock monster asset in its lineage.",
+  "template sandleaper1: only the file format (MeshImport donor-free mode)."
+ ],
+ "variants": [
+  {
+   "name": "qr_spikecoat",
+   "template": "sandleaper1",
+   "scale": 1.0,
+   "import": {
+    "mesh": "C:\\Users\\Arend\\AppData\\Local\\D2RModAssets\\bodies\\QuillRatDruid\\pack\\qr_spikecoat_body.glb",
+    "scale": 4.5,
+    "normal": "from_albedo",
+    "texture_size": 1024,
+    "modes": {
+     "NU": "neutral",
+     "WL": "walk",
+     "GH": "gethit",
+     "A1": "attack1",
+     "A2": "attack2",
+     "DT": "death",
+     "DD": "dead"
+    }
+   },
+   "animations": [
+    {
+     "name": "neutral",
+     "base": "neutral"
+    },
+    {
+     "name": "walk",
+     "base": "walk"
+    },
+    {
+     "name": "gethit",
+     "base": "gethit"
+    },
+    {
+     "name": "attack1",
+     "base": "attack1"
+    },
+    {
+     "name": "attack2",
+     "base": "attack2"
+    },
+    {
+     "name": "death",
+     "base": "death"
+    },
+    {
+     "name": "dead",
+     "base": "dead"
+    }
+   ]
+  }
+ ]
+}

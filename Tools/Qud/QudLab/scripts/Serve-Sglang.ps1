@@ -1,7 +1,7 @@
 param(
     [string]$Model = $(if ($env:QUDLAB_SGLANG_MODEL) { $env:QUDLAB_SGLANG_MODEL } elseif ($env:QUDLAB_HF_MODEL) { $env:QUDLAB_HF_MODEL } else { "Qwen/Qwen2.5-Coder-7B-Instruct-AWQ" }),
     [int]$Port = 30000,
-    [string]$RemoteUrl = $(if ($env:QUDLAB_VLLM_URL) { $env:QUDLAB_VLLM_URL } else { "http://127.0.0.1:8000/v1" }),
+    [string]$RemoteUrl = $(if ($env:QUDLAB_VLLM_URL) { $env:QUDLAB_VLLM_URL } else { "http://127.0.0.1:8001/v1" }),
     [switch]$Remote,
     [switch]$Local,
     [switch]$Router,

@@ -48,8 +48,9 @@ GPU job lease (one CUDA job at a time):
 The game is a GPU job too (2026-11-26: D2R started by a bot test while an SD job held the lease,
 hard reset 45 s later). So:
   - Game launches take the lease: `python gpu_hub.py --hold-for-game --ready-file F` takes it
-    (gate as below), writes F, keeps it while D2R.exe / D2RLoader.exe run and gives it back once
-    they are closed. Tools\\DiabloII\\Invoke-D2RBotTest.ps1 does this before every launch and does
+    (gate as below), writes F, keeps it while D2R.exe / D2RLoader.exe / Starfield.exe run and gives
+    it back once they are closed. Tools\\DiabloII\\Invoke-D2RBotTest.ps1 and the Starfield ModBot
+    driver (SFCoreFixes\\tools\\modbot\\modbot.py, every launch) do this before starting a game and do
     not start the game when the lease or a clear card is not had in time. It also refuses while
     Ollama has a model loaded (unloading it would only make the translation reload it mid-game).
   - A job that holds the lease when a game starts anyway (the user launched it) stops its model
@@ -406,7 +407,7 @@ DEAD_COOLDOWN_SEC = float(os.environ.get("AAMT_GPU_DEAD_COOLDOWN_SEC") or 30)
 IDLE_MIB = float(os.environ.get("AAMT_GPU_IDLE_MIB") or 3500)
 GATE_POLL_SEC = 3.0
 BLOCK_PROCESSES = [p.strip().lower() for p in
-                   (os.environ.get("AAMT_GPU_BLOCK_PROCESSES") or "D2R.exe,D2RLoader.exe").split(",") if p.strip()]
+                   (os.environ.get("AAMT_GPU_BLOCK_PROCESSES") or "D2R.exe,D2RLoader.exe,Starfield.exe,StarCrawlers Chimera.exe,TwoWorlds2_DX10.exe,TwoWorlds2.exe").split(",") if p.strip()]
 FOREIGN_CUDA_NAMES = [p.strip().lower() for p in
                       (os.environ.get("AAMT_GPU_FOREIGN_NAMES")
                        or "python.exe,pythonw.exe,ollama.exe,ollama_llama_server.exe,llama-server.exe").split(",")
@@ -757,7 +758,7 @@ _watch_thread: Optional[threading.Thread] = None
 
 
 def running_games() -> list:
-    """Names of running game processes (AAMT_GPU_BLOCK_PROCESSES, default D2R.exe,D2RLoader.exe)."""
+    """Names of running game processes (AAMT_GPU_BLOCK_PROCESSES, default D2R.exe,D2RLoader.exe,Starfield.exe,StarCrawlers Chimera.exe)."""
     return _running_blockers()
 
 
@@ -1111,7 +1112,7 @@ if __name__ == "__main__":
     parser.add_argument("--label", default="gpu_hub-cli")
     parser.add_argument("--timeout", type=float, default=None)
     parser.add_argument("--hold-for-game", action="store_true",
-                        help="take the lease for a game launch, keep it while D2R runs (exit codes: hold_for_game)")
+                        help="take the lease for a game launch, keep it while the game (D2R, Starfield, StarCrawlers Chimera) runs (exit codes: hold_for_game)")
     parser.add_argument("--ready-file", help="--hold-for-game: written once the lease is held and the card is clear")
     parser.add_argument("--stop-file", help="--hold-for-game: give the lease back when this file appears")
     parser.add_argument("--start-timeout", type=float, default=300,

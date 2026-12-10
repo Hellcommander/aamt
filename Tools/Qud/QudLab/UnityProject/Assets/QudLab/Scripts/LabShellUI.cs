@@ -145,7 +145,7 @@ namespace QudLab.Unity
             if (fileTreeText != null)
                 fileTreeText.text = "File tree\n— start qudlab serve";
             if (codePaneText != null)
-                codePaneText.text = "// Ask / Scan / Fix / Sim+Ask uses vLLM (:8000) or SGLang frontend (:30000)\n// qudlab serve + qudlab vllm serve --model Qwen/Qwen2.5-3B-Instruct\n// optional: qudlab sglang serve --remote";
+                codePaneText.text = "// Ask / Scan / Fix / Sim+Ask uses vLLM (:8001) or SGLang frontend (:30000)\n// qudlab serve + qudlab vllm serve --model Qwen/Qwen2.5-3B-Instruct\n// optional: qudlab sglang serve --remote";
             if (typeBrowserText != null)
                 typeBrowserText.text = "Type browser\n— start qudlab serve";
             Refresh();

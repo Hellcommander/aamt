@@ -63,7 +63,7 @@ public sealed class LabAiService : ILabAiService
         else if (vllm)
             hint = "Start vLLM: qudlab vllm serve --model " + _llm.DefaultModel + "  (" + _llm.BaseUrl + ")";
         else if (sglang || string.Equals(LlmClientFactory.PreferredBackend(), "sglang", StringComparison.OrdinalIgnoreCase))
-            hint = "Start SGLang frontend: qudlab sglang serve --remote  (vLLM on :8000)  (" + _llm.BaseUrl + ")";
+            hint = "Start SGLang frontend: qudlab sglang serve --remote  (vLLM on :8001)  (" + _llm.BaseUrl + ")";
         else
             hint = "Start vLLM (`qudlab vllm serve --model Qwen/Qwen2.5-3B-Instruct`), then optional `qudlab sglang serve --remote`, or Ollama.";
         return new AiStatusResult
@@ -424,7 +424,7 @@ public sealed class LabAiService : ILabAiService
         string.Equals(backend, "vllm", StringComparison.OrdinalIgnoreCase)
             ? " — start: qudlab vllm serve --model " + model
             : string.Equals(backend, "sglang", StringComparison.OrdinalIgnoreCase)
-                ? " — start: qudlab sglang serve --remote  (vLLM on :8000)"
+                ? " — start: qudlab sglang serve --remote  (vLLM on :8001)"
                 : " — start Ollama, or: qudlab vllm serve --model Qwen/Qwen2.5-3B-Instruct";
 
     static AiAgentResult Fail(

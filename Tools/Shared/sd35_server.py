@@ -106,6 +106,18 @@ def _t5_ram() -> bool:
     return True
 
 
+def _t5_cpu() -> bool:
+    """T5 stays in system RAM (bfloat16, ~9.5 GB) and encodes prompts on the CPU;
+    CLIP, transformer and VAE run on the GPU. Long prompts with no T5 VRAM at all.
+    model_cpu_offload instead moves the whole T5 onto the card per prompt, which
+    OOMs on the 11 GB 2080 Ti (2026-12-05), so this is the default whenever T5
+    is used. SD_T5_CPU=0 restores model_cpu_offload."""
+    raw = os.environ.get("SD_T5_CPU")
+    if raw not in (None, ""):
+        return _env_truthy("SD_T5_CPU")
+    return True
+
+
 def _max_guidance() -> float:
     """SD3.5 is tuned for CFG ~3.5-4.5; callers hardcode 7+ (burnt, oversaturated).
     Default cap 4.5 when T5 is active, none when running CLIP-only. SD_MAX_GUIDANCE
@@ -238,7 +250,14 @@ def load_pipeline():
             # T5 + full GPU OOM on 11GB. model_cpu_offload keeps T5 off VRAM and
             # moves modules correctly during encode (manual .to("cpu") on T5 alone
             # breaks encode_prompt: inputs on cuda, weights on cpu).
-            if (not skip_t5) and t5_ram and hasattr(pipe, "enable_model_cpu_offload"):
+            if (not skip_t5) and _t5_cpu() and getattr(pipe, "text_encoder_3", None) is not None:
+                # Never pipe.to("cuda") here: that would move T5 onto the card too.
+                pipe.text_encoder_3.to("cpu", dtype=torch.bfloat16)
+                for name in ("transformer", "vae", "text_encoder", "text_encoder_2"):
+                    getattr(pipe, name).to("cuda")
+                pipe._t5_on_cpu = True
+                print("[SD] T5 on CPU (bfloat16, system RAM); CLIP + transformer + VAE on CUDA", flush=True)
+            elif (not skip_t5) and t5_ram and hasattr(pipe, "enable_model_cpu_offload"):
                 pipe.enable_model_cpu_offload()
                 print("[SD] model_cpu_offload (T5 + longer prompts, 11GB-safe)", flush=True)
             else:
@@ -272,9 +291,11 @@ def load_img2img():
         from diffusers import StableDiffusion3Img2ImgPipeline
 
         _pipe_i2i = StableDiffusion3Img2ImgPipeline(**txt.components)
+        _pipe_i2i._t5_on_cpu = getattr(txt, "_t5_on_cpu", False)
         # Match txt2img placement when T5 is enabled via cpu offload.
         if (
-            not _skip_t5()
+            not _pipe_i2i._t5_on_cpu
+            and not _skip_t5()
             and _t5_ram()
             and hasattr(_pipe_i2i, "enable_model_cpu_offload")
         ):
@@ -312,6 +333,37 @@ def generate_png(body: dict) -> bytes:
         with _inflight_lock:
             _inflight -= 1
         _last_used = time.time()
+
+
+def _encode_t5_cpu(pipe, prompt: str, negative: str, seq_len: int) -> dict:
+    """SD3 embeddings with CLIP on CUDA and T5 on the CPU, laid out exactly like
+    StableDiffusion3Pipeline.encode_prompt (CLIP padded to T5 width, then T5)."""
+    import torch
+
+    dev = torch.device("cuda")
+
+    def one(text: str):
+        pe1, pool1 = pipe._get_clip_prompt_embeds(prompt=text, device=dev, clip_model_index=0)
+        pe2, pool2 = pipe._get_clip_prompt_embeds(prompt=text, device=dev, clip_model_index=1)
+        clip = torch.cat([pe1, pe2], dim=-1)
+        with torch.inference_mode():
+            t5 = pipe._get_t5_prompt_embeds(
+                prompt=text, max_sequence_length=seq_len, device=torch.device("cpu"), dtype=torch.bfloat16
+            )
+        t5 = t5.to(dev, dtype=clip.dtype)
+        clip = torch.nn.functional.pad(clip, (0, t5.shape[-1] - clip.shape[-1]))
+        return torch.cat([clip, t5], dim=-2), torch.cat([pool1, pool2], dim=-1)
+
+    t0 = time.time()
+    pe, pooled = one(prompt)
+    npe, npooled = one(negative or "")
+    print(f"[SD] T5 (cpu) encoded prompt + negative in {time.time() - t0:.1f}s", flush=True)
+    return {
+        "prompt_embeds": pe,
+        "pooled_prompt_embeds": pooled,
+        "negative_prompt_embeds": npe,
+        "negative_pooled_prompt_embeds": npooled,
+    }
 
 
 def _generate_png_impl(body: dict) -> bytes:
@@ -367,13 +419,17 @@ def _generate_png_impl(body: dict) -> bytes:
     with _lock:
         _generating = True
         try:
+            pipe = load_pipeline()
+            if getattr(pipe, "_t5_on_cpu", False):
+                for k in ("prompt", "negative_prompt", "max_sequence_length"):
+                    call_kw.pop(k, None)
+                call_kw.update(_encode_t5_cpu(pipe, prompt, negative, seq_len))
             if init is not None:
                 strength = float(body.get("strength") or body.get("image_strength") or 0.7)
                 strength = max(0.05, min(1.0, strength))
                 i2i = load_img2img()
                 image = i2i(image=init, strength=strength, **call_kw).images[0]
             else:
-                pipe = load_pipeline()
                 image = pipe(**call_kw).images[0]
         finally:
             _generating = False
@@ -397,6 +453,7 @@ def _status_payload() -> dict:
         "version": SERVER_VERSION,
         "skip_t5": skip_t5,
         "t5_ram": _t5_ram(),
+        "t5_cpu": (not skip_t5) and _t5_cpu(),
         "t5_cached": _t5_cached(),
         "max_guidance": _max_guidance(),
         "max_sequence_length": 77 if skip_t5 else _max_seq_len(),
