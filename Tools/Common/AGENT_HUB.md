@@ -15,7 +15,9 @@ progress. Code: `agent_hub.py` (no dependencies). Test: `python test_agent_hub.p
    - `kind=path`: files, folders or globs in a project.
    - `kind=formid`: a FormID block in a plugin, before creating any record in it.
    - `kind=resource target=game`: the single live game and MO2 slot. Hold it
-     for any install, game launch or bot run.
+     for any install, game launch or bot run, and release it the moment that
+     install or run is done, even when the rest of your task goes on. See
+     "The game slot" below: it is let go by itself when you go quiet.
 3. Edit. Two ways, both tracked:
    - In the main checkout, under your claims. Uncommitted files inside your
      claim count as your work and other agents see them as yours. This is the
@@ -29,10 +31,39 @@ progress. Code: `agent_hub.py` (no dependencies). Test: `python test_agent_hub.p
      changed file is outside your claims, main conflicts with you, or a gate
      fails. Use it when the user asks for isolated work.
 4. `watch` paths you depend on but do not own.
-5. `release` claims you no longer need.
+5. `release` claims you no longer need: `game` as soon as your install or run
+   is done, the rest when your work has landed.
 
 Every reply carries `unread_messages` and, when it changed, `others_in_progress`
 (what other agents have unlanded). Call `inbox` when messages are waiting.
+Every reply to an agent that holds claims also carries `you_hold`: the
+resources it holds in full (claim id, since when, when it is let go by itself,
+who is waiting for it, and a `reminder` with the `release` call to make), and a
+count of its other claims. An agent that sees `game` there and is not
+installing or running anything right now releases it.
+
+## The game slot
+
+One agent at a time can install builds or run the game, so a forgotten `game`
+claim stops everyone. (It happened: a chat claimed `game` to install three
+files, finished, and kept another agent queued for 40 minutes without knowing
+it still held the slot.) The hub therefore lets `game` go by itself:
+
+- 20 minutes after the holder's last hub call (any tool call counts, `status`
+  and `who` included). `ttl_minutes` can make it shorter, not longer.
+- 5 minutes after the holder's last call once another agent has asked for it
+  (a refused or queued `claim`, or a refused tool run), counted from the later
+  of the request and the holder's last call. The holder is messaged at once.
+- Never while work under it is going: while the tool run that took the slot
+  (`gate` records its caller's process id) is still running, or while
+  Starfield.exe runs. The claim shows `in_use` / `kept_because` then.
+
+When it is let go, the holder gets a message saying why and the queue is
+served (the next queued agent gets the claim and a message). A refused tool
+run is told how long the holder still has; queue with `claim kind=resource
+target=game wait=true` to get it then. `AAMT_AGENT_HUB_GAME_IDLE_MIN` and
+`AAMT_AGENT_HUB_GAME_CONTESTED_MIN` change the two limits. Other claims keep
+the 2 h expiry.
 
 ## Knowing what is in progress
 
@@ -191,8 +222,12 @@ ModBot (every launch or attach) and `install_build.py --apply` ask the hub first
 `python agent_hub.py gate game`. If another agent holds the `game` slot they
 stop and name the holder. If it is free they go on, and claim it when the
 environment variable `AGENT_HUB_AGENT` holds a signed-in agent's name, so an
-agent sets that variable for the commands it runs. A person running the tools
-by hand passes while the slot is free. `AGENT_HUB_IGNORE=1` skips the question.
+agent sets that variable for the commands it runs. The claim stays while the
+tool run is going (`gate --pid`, default: the process that ran `gate`) and is
+let go 20 minutes after it ends unless the agent keeps calling the hub; an
+agent that is done with the game releases it at once (the `gate` output gives
+the `release` command). A person running the tools by hand passes while the
+slot is free. `AGENT_HUB_IGNORE=1` skips the question.
 Any other tool can do the same with `gate <resource>` (exit code 3 = held).
 Starting the game by hand through MO2 is not checked.
 
@@ -226,7 +261,12 @@ python agent_hub.py project add NAME REPO --main BRANCH --gate "@pycompile" --ga
   `AGENT_HUB_MAIN_REPO` and `AGENT_HUB_CHANGED` (a file listing changed paths).
 - State is in `<toolkit>/state/agent_hub` (`AAMT_AGENT_HUB_DIR` overrides).
   Layers are under `layers/` there.
-- Claims expire after 2 hours without any call from their owner.
+- Claims expire after 2 hours without any call from their owner; `game` after
+  20 minutes, 5 once someone else wants it, never while its run or the game
+  is going (see "The game slot").
+- Hub processes started before the game-slot rules (an MCP server that has
+  not been restarted) still expire `game` after 2 h and do not add
+  `you_hold`; tool runs (`gate`) and new processes use the new rules.
 
 ## Limits
 

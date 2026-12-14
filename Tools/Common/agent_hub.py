@@ -11,6 +11,10 @@ What it does:
       resource  a named exclusive thing ("game" = the one live game/MO2 slot)
     Claims expire (default 2 h) unless the agent keeps calling the hub. A held
     claim can be shared with another agent, or waited for in a queue.
+    The game slot is stricter: a claim on resource 'game' lasts only 20 min
+    after the holder's last hub call, 5 min once another agent has asked for
+    it, and never while the tool run that took it or Starfield.exe is still
+    running. Every reply reminds an agent which resources it still holds.
   - Messages: agents write to each other or to everyone.
   - Layers: an agent can edit in its own git worktree and branch instead of
     the main checkout. An agent that edits the main checkout under a claim is
@@ -93,6 +97,14 @@ MAIN_CHECKOUT = "main-checkout"  # edits made in the main checkout, by a person 
 SCAN_SEC = float(os.environ.get("AAMT_AGENT_HUB_SCAN_SEC") or 15)
 RENOTIFY_SEC = 600
 DIFF_LIMIT = 20000
+# Resources that must not sit idle: the one live game + MO2 slot. Their claims last
+# RESOURCE_IDLE after the holder's last hub call, RESOURCE_CONTESTED once someone else
+# asked for them, and never run out while the run that took them, or the game, is going.
+SHORT_RESOURCES = {"game"}
+RESOURCE_IDLE = float(os.environ.get("AAMT_AGENT_HUB_GAME_IDLE_MIN") or 20) * 60
+RESOURCE_CONTESTED = float(os.environ.get("AAMT_AGENT_HUB_GAME_CONTESTED_MIN") or 5) * 60
+PID_TRUST = 12 * 3600  # a recorded tool pid only counts this long (Windows reuses pids)
+GAME_EXES = {"game": ("Starfield.exe",)}
 
 
 class HubError(Exception):
@@ -179,6 +191,10 @@ def _connect() -> sqlite3.Connection:
             db.execute(f"ALTER TABLE agents ADD COLUMN {column} TEXT DEFAULT ''")
     if "kind" not in {r["name"] for r in db.execute("PRAGMA table_info(issues)")}:
         db.execute("ALTER TABLE issues ADD COLUMN kind TEXT DEFAULT 'issue'")
+    have = {r["name"] for r in db.execute("PRAGMA table_info(claims)")}
+    for column, decl in (("pid", "INTEGER DEFAULT 0"), ("wanted", "REAL DEFAULT 0")):  # game-slot liveness
+        if column not in have:
+            db.execute(f"ALTER TABLE claims ADD COLUMN {column} {decl}")
     return db
 
 
@@ -411,8 +427,12 @@ def _claim_view(row: sqlite3.Row, db=None) -> Dict[str, Any]:
         "kind": row["kind"],
         "target": row["target"],
         "note": row["note"],
-        "expires": _stamp(row["expires"]),
+        "expires": _stamp(_deadline(db, row, _now()) if db is not None else row["expires"]),
     }
+    if _short(row):
+        d["idle_min"] = round(max(0.0, _now() - _last_active(row)) / 60, 1)
+        if _busy(row):
+            d["in_use"] = _busy(row)
     if row["project"]:
         d["project"] = row["project"]
     if row["kind"] == "formid":
@@ -437,6 +457,71 @@ def _holds(row: sqlite3.Row, agent: str) -> bool:
     return row["agent"] == agent or agent in json.loads(row["collaborators"] or "[]")
 
 
+def _short(row: sqlite3.Row) -> bool:
+    """A claim that is let go soon after its holder goes quiet (the game slot)."""
+    return row["kind"] == "resource" and row["target"] in SHORT_RESOURCES
+
+
+def _last_active(row: sqlite3.Row) -> float:
+    # Every hub call from the holder sets expires = now + ttl, so this is its last call.
+    return row["expires"] - row["ttl"]
+
+
+def _wanted_at(db, row: sqlite3.Row, now: float) -> float:
+    """When someone else last asked for this resource (0: nobody wants it now).
+    A queued claim counts until it is served; a one-off refusal for RESOURCE_IDLE."""
+    queued = db.execute("SELECT MIN(created) FROM waiters WHERE kind=? AND target=? AND agent<>?",
+                        (row["kind"], row["target"], row["agent"])).fetchone()[0]
+    asked = row["wanted"] or 0.0
+    if asked and now - asked > RESOURCE_IDLE:
+        asked = 0.0
+    return max(queued or 0.0, asked)
+
+
+def _deadline(db, row: sqlite3.Row, now: float) -> float:
+    if not _short(row):
+        return row["expires"]
+    active = _last_active(row)
+    due = active + min(row["ttl"], RESOURCE_IDLE)
+    wanted = _wanted_at(db, row, now)
+    if wanted:
+        due = min(due, max(active, wanted) + RESOURCE_CONTESTED)
+    return due
+
+
+_GAME_SEEN: Dict[str, Tuple[float, bool]] = {}
+
+
+def _game_running(target: str) -> bool:
+    """Is the program behind a resource running (Starfield.exe for 'game')? Cached 20 s."""
+    exes = GAME_EXES.get(target)
+    if not exes or os.name != "nt":
+        return False
+    seen = _GAME_SEEN.get(target)
+    if seen and _now() - seen[0] < 20:
+        return seen[1]
+    running = False
+    for exe in exes:
+        try:
+            out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {exe}", "/NH", "/FO", "CSV"],
+                                 capture_output=True, text=True, timeout=15).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            out = ""
+        running = running or exe.lower() in out.lower()
+    _GAME_SEEN[target] = (_now(), running)
+    return running
+
+
+def _busy(row: sqlite3.Row) -> str:
+    """Why a game-slot claim must not run out now ("" when nothing is running)."""
+    pid = row["pid"] or 0
+    if pid and _now() - row["created"] < PID_TRUST and _pid_alive(int(pid)):
+        return f"the run that took it (pid {pid}) is still going"
+    if _game_running(row["target"]):
+        return f"{GAME_EXES[row['target']][0]} is running"
+    return ""
+
+
 # --------------------------------------------------------------------------
 # core operations (each takes an open transaction)
 # --------------------------------------------------------------------------
@@ -459,7 +544,10 @@ def _touch(db, agent: str) -> None:
     db.execute("UPDATE claims SET expires=?+ttl WHERE agent=?", (now, agent))
 
 
-def _try_grant(db, agent, kind, project, target, lo, hi, note, ttl) -> Tuple[Optional[int], List[sqlite3.Row]]:
+def _try_grant(db, agent, kind, project, target, lo, hi, note, ttl, pid: int = 0) -> Tuple[Optional[int], List[sqlite3.Row]]:
+    # The game slot's short idle limit is applied in _deadline, not stored in ttl: hub
+    # processes started before it existed delete a claim at `expires`, and would
+    # otherwise drop a game claim in the middle of a bot run.
     blockers = [
         r for r in db.execute("SELECT * FROM claims").fetchall()
         if _clashes(r, kind, project, target, lo, hi) and not _holds(r, agent)
@@ -472,12 +560,15 @@ def _try_grant(db, agent, kind, project, target, lo, hi, note, ttl) -> Tuple[Opt
         same = (r["target"] == target and r["lo"] <= lo and hi <= r["hi"]) if kind != "path" else (
             r["target"] == target or (not _WILD.search(target) and path_covers(r["target"], target)))
         if same:
-            db.execute("UPDATE claims SET expires=? WHERE id=?", (now + max(ttl, r["ttl"]), r["id"]))
+            keep = max(ttl, r["ttl"])
+            db.execute("UPDATE claims SET ttl=?, expires=? WHERE id=?", (keep, now + keep, r["id"]))
+            if pid:
+                db.execute("UPDATE claims SET pid=?, created=? WHERE id=?", (pid, now, r["id"]))
             return r["id"], []
     cur = db.execute(
-        "INSERT INTO claims(agent, project, kind, target, lo, hi, note, ttl, created, expires)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (agent, project, kind, target, lo, hi, note, ttl, now, now + ttl),
+        "INSERT INTO claims(agent, project, kind, target, lo, hi, note, ttl, created, expires, pid)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (agent, project, kind, target, lo, hi, note, ttl, now, now + ttl, pid),
     )
     return cur.lastrowid, []
 
@@ -494,10 +585,24 @@ def _serve_waiters(db) -> None:
 
 def _expire(db) -> None:
     now = _now()
-    gone = db.execute("SELECT * FROM claims WHERE expires < ?", (now,)).fetchall()
-    for row in gone:
+    gone = []
+    for row in db.execute("SELECT * FROM claims").fetchall():
+        if not _short(row):
+            if row["expires"] < now:
+                gone.append(row)
+                db.execute("DELETE FROM claims WHERE id=?", (row["id"],))
+                _post(db, "hub", row["agent"], f"Your claim on {row['kind']} '{row['target']}' expired after no contact; claim it again before editing.")
+            continue
+        if _deadline(db, row, now) >= now or _busy(row):
+            continue
+        idle = round((now - _last_active(row)) / 60)
+        wanted = bool(_wanted_at(db, row, now))
+        gone.append(row)
         db.execute("DELETE FROM claims WHERE id=?", (row["id"],))
-        _post(db, "hub", row["agent"], f"Your claim on {row['kind']} '{row['target']}' expired after no contact; claim it again before editing.")
+        _post(db, "hub", row["agent"],
+              f"Your claim on {row['kind']} '{row['target']}' (claim {row['id']}) was released: no hub call from you for {idle} min"
+              + (" while another agent was waiting for it" if wanted else "")
+              + ", and no tool run of yours or the game was running. Claim it again (or run the tool with AGENT_HUB_AGENT) when you need it.")
     if gone:
         _serve_waiters(db)
 
@@ -598,17 +703,26 @@ def claim(agent: str, kind: str, target: str, project: str = "", formid_from: An
         what = f"{kind} '{target}'" + (f" in {project}" if project else "")
         for holder in sorted({b["agent"] for b in blockers}):
             _post(db, agent, holder, f"{_who(db, agent)} wants {what}" + (f": {note}" if note else "") + ". Share it, release it, or reply.")
+        short = [b for b in blockers if _short(b)]
+        for b in short:
+            db.execute("UPDATE claims SET wanted=? WHERE id=?", (_now(), b["id"]))
         if wait:
             db.execute(
                 "INSERT INTO waiters(agent, project, kind, target, lo, hi, note, ttl, created) VALUES(?,?,?,?,?,?,?,?,?)",
                 (agent, project, kind, target, lo, hi, note, ttl, _now()),
             )
-        return {
+        blockers = [db.execute("SELECT * FROM claims WHERE id=?", (b["id"],)).fetchone() for b in blockers]
+        out = {
             "granted": False,
             "held_by": [_claim_view(b, db) for b in blockers],
             "queued": bool(wait),
             "next": "The holders were told. Work on something else, message them, or ask them to share the claim.",
         }
+        if short:
+            out["auto_release"] = (f"'{target}' is released by itself when its holder makes no hub call for "
+                                   f"{RESOURCE_CONTESTED / 60:g} min from now and nothing it started is running (see 'expires')."
+                                   + ("" if wait else " Claim with wait=true to get it then."))
+        return out
 
 
 def release(agent: str, claim_id: Optional[int] = None, all: bool = False) -> Dict[str, Any]:
@@ -1944,12 +2058,14 @@ TOOLS: List[Tuple[str, Callable[..., Dict[str, Any]], str, Dict[str, Any], List[
     ("projects", projects, "The registered projects with their repositories and merge gates.", {}, []),
     ("claim", claim, "Claim what you are about to touch. kind=path: files/folders/globs in a project. kind=formid: a FormID block in a plugin "
      "(target = plugin file name). kind=resource: a named exclusive thing; 'game' is the single live game + MO2 slot, needed for any install, launch or bot run. "
-     "If someone holds it you get their names; they are told you asked.",
+     "If someone holds it you get their names; they are told you asked. Release 'game' as soon as your install or run is done: "
+     "every reply lists it under you_hold until you do.",
      {"agent": _AGENT, "kind": _s("path, formid or resource", enum=["path", "formid", "resource"]),
       "target": _s("Path/glob ('src/Spells/**'), plugin name ('ArcaneConduit.esm') or resource name ('game')."),
       "project": _PROJECT, "formid_from": _s("First FormID of the block, hex (formid claims)."),
       "formid_to": _s("Last FormID of the block, hex."), "note": _s("Why you need it; shown to others."),
-      "ttl_minutes": _s("Minutes the claim survives without contact from you (default 120).", "number"),
+      "ttl_minutes": _s("Minutes the claim survives without contact from you (default 120; 'game' at most 20, "
+                        "5 once someone else asks, kept while your run or the game is going).", "number"),
       "wait": _s("Queue for it if it is held; you get a message when it is granted.", "boolean")}, ["kind", "target"]),
     ("release", release, "Give up one claim, or all of yours. Do this as soon as your work has landed.",
      {"agent": _AGENT, "claim_id": _s("Claim to release.", "integer"), "all": _s("Release everything you hold.", "boolean")}, []),
@@ -2079,18 +2195,71 @@ def call_tool(name: str, args: Dict[str, Any], session_agent: str = "", person: 
     result = fn(**args)
     who_am_i = args.get("agent") or session_agent
     with _tx() as db:
+        if who_am_i and db.execute("SELECT 1 FROM agents WHERE id=?", (who_am_i,)).fetchone():
+            _touch(db, who_am_i)  # every call is a heartbeat, also those without an agent argument (status, who)
         _scan(db)
         waiting = _unread(db, who_am_i) if who_am_i and name != "inbox" else 0
         digest = _digest(db, who_am_i) if who_am_i and name != "changes" else None
+        held = _held(db, who_am_i) if who_am_i else None
     if waiting:
         result["unread_messages"] = waiting
     if digest:
         result["others_in_progress"] = digest
+    if held:
+        result["you_hold"] = held
     return result
+
+
+def _held(db, agent: str) -> Optional[Dict[str, Any]]:
+    """What an agent still holds, added to every reply so a finished agent sees it.
+    Resources (the game slot) in full, with who is waiting; other claims counted."""
+    rows = db.execute("SELECT * FROM claims WHERE agent=? ORDER BY id", (agent,)).fetchall()
+    if not rows:
+        return None
+    now = _now()
+    out: Dict[str, Any] = {}
+    res = [r for r in rows if r["kind"] == "resource"]
+    other = [r for r in rows if r["kind"] != "resource"]
+    if res:
+        out["resources"] = []
+        notes = []
+        for r in res:
+            waiters = [w["agent"] for w in db.execute(
+                "SELECT agent FROM waiters WHERE kind='resource' AND target=? ORDER BY id", (r["target"],)).fetchall()]
+            item = {"claim_id": r["id"], "target": r["target"], "since": _stamp(r["created"])}
+            if _short(r):
+                item["released_by_itself_at"] = _stamp(_deadline(db, r, now))
+                busy = _busy(r)
+                if busy:
+                    item["kept_because"] = busy
+            if waiters:
+                item["waiting"] = waiters
+            out["resources"].append(item)
+            notes.append(f"You still hold resource '{r['target']}' (claim {r['id']})"
+                         + (f"; {', '.join(waiters)} {'is' if len(waiters) == 1 else 'are'} waiting for it" if waiters else "")
+                         + f". When your install or run is done, release it: release claim_id={r['id']}.")
+        out["reminder"] = " ".join(notes)
+    if other:
+        out["claims"] = len(other)
+        out["targets"] = [r["target"] for r in other[:5]] + ([f"... {len(other) - 5} more"] if len(other) > 5 else [])
+    return out
 
 
 def _schema(props: Dict[str, Any], required: List[str]) -> Dict[str, Any]:
     return {"type": "object", "properties": props, "required": required}
+
+
+# MCP tool annotations. Clients such as ChatGPT ask the user to allow every tool that is
+# not marked read-only, on every call. These only look (inbox marks messages read, nothing more).
+READ_ONLY_TOOLS = {"status", "projects", "who", "inbox", "changes", "issue_list", "issue_get", "check_paths", "check_formid"}
+# Can throw work away or write files outside the hub's own database.
+DESTRUCTIVE_TOOLS = {"layer_close", "issue_bundle_apply", "layer_pull", "layer_sync"}
+
+
+def _annotations(name: str) -> Dict[str, Any]:
+    if name in READ_ONLY_TOOLS:
+        return {"readOnlyHint": True, "openWorldHint": False}
+    return {"readOnlyHint": False, "destructiveHint": name in DESTRUCTIVE_TOOLS, "openWorldHint": False}
 
 
 # --------------------------------------------------------------------------
@@ -2146,7 +2315,8 @@ def handle_rpc(msg: Dict[str, Any], sess: Session) -> Optional[Dict[str, Any]]:
     if method == "ping":
         return ok({})
     if method == "tools/list":
-        return ok({"tools": [{"name": n, "description": d, "inputSchema": _schema(p, r)} for n, _, d, p, r in TOOLS
+        return ok({"tools": [{"name": n, "description": d, "inputSchema": _schema(p, r),
+                               "annotations": _annotations(n)} for n, _, d, p, r in TOOLS
                              if not sess.remote or n in REMOTE_TOOLS]})
     if method == "tools/call":
         name, args = params.get("name", ""), dict(params.get("arguments") or {})
@@ -2272,11 +2442,13 @@ def serve_http(host: str, port: int) -> None:
 GATE_HELD = 3
 
 
-def gate(resource: str, agent: str = "", label: str = "") -> Tuple[int, str]:
+def gate(resource: str, agent: str = "", label: str = "", pid: int = 0) -> Tuple[int, str]:
     """For tools that touch a shared resource (ModBot and install_build.py use
     "game"): may this run go ahead? Returns (0, why) or (GATE_HELD, who holds it).
     A free resource is claimed for the agent when one is named and signed in; a
-    run with no agent name (a person at the keyboard) passes while it is free."""
+    run with no agent name (a person at the keyboard) passes while it is free.
+    pid is the tool run's process (the CLI passes its parent): while it lives, a
+    game-slot claim does not run out; after it ends, the holder's idle time does."""
     if os.environ.get("AGENT_HUB_IGNORE") == "1":
         return 0, "AGENT_HUB_IGNORE=1: not asking the agent hub"
     target = resource.strip().lower()
@@ -2289,16 +2461,28 @@ def gate(resource: str, agent: str = "", label: str = "") -> Tuple[int, str]:
             r = others[0]
             why = f" ({r['note']})" if r["note"] else ""
             if agent:
-                _post(db, agent if known else "hub", r["agent"], f"{_who(db, agent)} was refused '{target}' for: {label or 'a tool run'}. You hold it.")
+                _post(db, agent if known else "hub", r["agent"], f"{_who(db, agent)} was refused '{target}' for: {label or 'a tool run'}. You hold it"
+                      + (f": if you are done, release it now (release claim_id={r['id']})." if _short(r) else "."))
+            if _short(r):
+                db.execute("UPDATE claims SET wanted=? WHERE id=?", (_now(), r["id"]))
+                r = db.execute("SELECT * FROM claims WHERE id=?", (r["id"],)).fetchone()
+                busy = _busy(r)
+                until = (f"while {busy}" if busy else
+                         f"until {_stamp(_deadline(db, r, _now()))} at the latest, earlier if they release it")
+            else:
+                until = f"until {_stamp(r['expires'])} unless renewed"
             return GATE_HELD, (
-                f"'{target}' is held on the agent hub by {_who(db, r['agent'])}{why} until {_stamp(r['expires'])} unless renewed. "
+                f"'{target}' is held on the agent hub by {_who(db, r['agent'])}{why} {until}. "
                 + ("" if agent else "If that is you, run with AGENT_HUB_AGENT set to your hub name. ")
-                + "Ask them to release it, or set AGENT_HUB_IGNORE=1 to go ahead anyway."
+                + "Ask them to release it, queue with claim wait=true, or set AGENT_HUB_IGNORE=1 to go ahead anyway."
             )
         if known:
             _touch(db, agent)
-            claim_id, _ = _try_grant(db, agent, "resource", "", target, 0, 0, label, DEFAULT_TTL)
-            return 0, f"'{target}' is yours on the agent hub (claim {claim_id})"
+            claim_id, _ = _try_grant(db, agent, "resource", "", target, 0, 0, label, DEFAULT_TTL, pid=pid)
+            return 0, (f"'{target}' is yours on the agent hub (claim {claim_id})"
+                       + (f"; it is let go {RESOURCE_IDLE / 60:g} min after this run and your last hub call. "
+                          f"Release it when you are done: agent_hub.py call release claim_id={claim_id} --agent {agent}"
+                          if target in SHORT_RESOURCES else ""))
         return 0, f"'{target}' is free on the agent hub" + ("" if agent else " (not claimed: no AGENT_HUB_AGENT)")
 
 
@@ -2392,6 +2576,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     g.add_argument("resource", help="e.g. game")
     g.add_argument("--agent", default=os.environ.get("AGENT_HUB_AGENT", ""))
     g.add_argument("--label", default="", help="what is about to run; shown to other agents")
+    g.add_argument("--pid", type=int, default=os.getppid(),
+                   help="process of the tool run; the game slot is kept while it lives (default: the caller of this command)")
     f = sub.add_parser("formids", help="for plugin builders: FormID blocks of a plugin held by other agents, as JSON")
     f.add_argument("plugin", help="plugin file name, e.g. ArcaneConduit.esm")
     f.add_argument("--agent", default=os.environ.get("AGENT_HUB_AGENT", ""))
@@ -2481,7 +2667,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         elif ns.cmd == "call":
             print(json.dumps(call_tool(ns.tool, _cli_args(ns.args), ns.agent), indent=2))
         elif ns.cmd == "gate":
-            code, text = gate(ns.resource, ns.agent, ns.label)
+            code, text = gate(ns.resource, ns.agent, ns.label, ns.pid)
             print(text)
             return code
         elif ns.cmd == "formids":

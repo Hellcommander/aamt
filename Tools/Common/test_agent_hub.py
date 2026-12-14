@@ -516,4 +516,87 @@ ok("answer open requests for advice" in r["chat_coop"] and call("cc", "claim", k
 ok("state is on, off or status" in refused("cc", "chatcoop", state="maybe"), "an unknown state is refused")
 call("fixer", "release", all=True)
 
+print("game slot: let go when idle, kept while running, reminded in every reply")
+for h in call("bob", "who", kind="resource", target="game")["holders"]:
+    call(h["agent"], "release", claim_id=h["claim_id"])
+clock = [hub._now()]
+real_now, real_running = hub._now, hub._game_running
+hub._now = lambda: clock[0]
+running = [False]
+hub._game_running = lambda target: running[0] and target == "game"
+
+
+def later(minutes):
+    clock[0] += minutes * 60
+
+
+def game_holder():
+    holders = call("bob", "who", kind="resource", target="game")["holders"]
+    return holders[0]["agent"] if holders else None
+
+
+for name in ("g1", "g2", "g3"):
+    call("", "sign_in", agent=name, client="Claude Code", title=f"game test {name}")
+r = call("g1", "claim", kind="resource", target="game", ttl_minutes=120)
+ok(r["granted"] and "game" in r["you_hold"]["reminder"] and f"release claim_id={r['claim_id']}" in r["you_hold"]["reminder"],
+   "the reply to a game claim already reminds the holder to release it")
+g1_claim = r["claim_id"]
+ok(call("g1", "watch", project="demo", pattern="x.py")["you_hold"]["resources"][0]["target"] == "game", "and so does every other reply")
+call("g1", "claim", kind="path", project="demo", target="g1/**")
+ok(call("g1", "status")["you_hold"]["claims"] == 1, "other claims are counted beside it")
+later(19)
+ok(game_holder() == "g1", "a quiet holder keeps the game for up to 20 min (ttl_minutes=120 is capped)")
+call("g1", "status")
+later(19)
+ok(game_holder() == "g1", "any hub call from the holder renews it")
+later(21)
+ok(game_holder() is None and call("bob", "who", kind="path", project="demo", target="g1/a.py")["holders"],
+   "after 20 min without a hub call the game is let go; path claims keep their 2 h")
+ok(any("was released: no hub call from you for 40 min" in m for m in messages("g1")), "the holder is told why")
+ok(call("g1", "status").get("you_hold", {}).get("resources") is None, "and its replies stop listing the game")
+
+r = call("g1", "claim", kind="resource", target="game")
+later(10)
+r = call("g2", "claim", kind="resource", target="game", wait=True)
+ok(not r["granted"] and r["queued"] and "5 min" in r["auto_release"], "a queued claim is told when the game will be let go")
+ok(call("g1", "inbox") and call("g1", "status")["you_hold"]["resources"][0]["waiting"] == ["g2"]
+   and "g2 is waiting for it" in call("g1", "status")["you_hold"]["reminder"], "the holder's replies say who is waiting")
+later(4)
+ok(game_holder() == "g1", "the holder's own calls give it 5 more minutes")
+later(6)
+ok(game_holder() == "g2", "5 quiet minutes while someone waits: the game goes to the queue")
+ok(any("while another agent was waiting" in m for m in messages("g1")), "the old holder is told it was released for a waiting agent")
+ok(any("now granted" in m for m in messages("g2")), "the waiting agent is told it has it")
+
+running[0] = True
+later(45)
+ok(game_holder() == "g2", "while Starfield.exe runs the game slot is never let go")
+ok("Starfield.exe is running" in call("g2", "status")["you_hold"]["resources"][0]["kept_because"], "and the holder is shown why")
+code, text = hub.gate("game", "g3", "install")
+ok(code == hub.GATE_HELD and "while Starfield.exe is running" in text, "a refused tool run is told it is held while the game runs")
+ok(any("release it now (release claim_id=" in m for m in messages("g2")), "the holder is asked to release it if done")
+running[0] = False
+later(6)
+ok(game_holder() is None, "once the game has closed, a wanted slot goes after 5 quiet minutes")
+
+dead = subprocess.Popen([sys.executable, "-c", "pass"])
+dead.wait()
+code, text = hub.gate("game", "g3", "install_build.py --apply", pid=os.getpid())
+ok(code == 0 and "let go 20 min after this run" in text and "release claim_id=" in text, "a tool run takes the free slot and is told how it ends")
+later(90)
+ok(game_holder() == "g3", "the slot is kept while the tool run that took it is alive")
+with hub._tx() as db:
+    db.execute("UPDATE claims SET pid=? WHERE agent='g3' AND kind='resource'", (dead.pid,))
+ok(game_holder() is None, "once that run has ended and the holder is quiet, it is let go")
+
+call("g3", "claim", kind="resource", target="game")
+with hub._tx() as db:  # a claim made by an older hub version: 2 h ttl
+    db.execute("UPDATE claims SET ttl=7200, expires=? WHERE agent='g3' AND kind='resource'", (clock[0] + 7200,))
+later(21)
+ok(game_holder() is None, "old 2 h game claims also go after 20 quiet minutes")
+
+for name in ("g1", "g2", "g3"):
+    call(name, "release", all=True)
+hub._now, hub._game_running = real_now, real_running
+
 print(f"\nall {checks} checks passed  ({TMP})")
