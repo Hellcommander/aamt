@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from s2_sense import compile_senses
 from s2_assets import animation_known
 from s2_buildings import is_player_building
 from s2_entities import ENTITY_REF_KEYS
@@ -462,6 +463,10 @@ def _conversation_issues(spec: Dict[str, Any], issues: List[Issue]) -> None:
 
 def validate_spec(spec: Dict[str, Any]) -> List[Issue]:
     issues: List[Issue] = []
+    try:
+        spec = compile_senses(spec)
+    except ValueError as exc:
+        issues.append(Issue("error", str(exc)))
     catalog = _index_effects()
     enums = load_enums()
     targets = set(enums.get("target") or [])
@@ -844,6 +849,8 @@ def validate_spec(spec: Dict[str, Any]) -> List[Issue]:
         if not isinstance(keys, dict):
             continue
         for k in ENTITY_REF_KEYS:
+            if k == "sense":  # character tag, validated above
+                continue
             ref = keys.get(k)
             if not ref:
                 continue

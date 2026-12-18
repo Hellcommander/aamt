@@ -9,6 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from s2_sense import compile_senses
 from s2_assets import write_packaging
 from s2_buildings import building_filename, public_building
 from s2_entities import ENTITY_REF_KEYS, detect_role, entity_filename, public_entity
@@ -1385,6 +1386,7 @@ def public_ability(ability: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def write_mod(spec: Dict[str, Any], dest: Optional[Path] = None) -> Path:
+    spec = compile_senses(spec)
     root = Path(dest) if dest else staging_dir(spec)
     skill_id = spec["skill_id"]
     root.mkdir(parents=True, exist_ok=True)
