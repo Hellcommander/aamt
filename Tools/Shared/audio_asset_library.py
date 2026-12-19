@@ -929,9 +929,17 @@ class AudioLibrary:
                 # older indexes never recorded their embedder; same-size vectors would rank wrongly
                 print(
                     f"  [audio-lib] WARNING: tag index has no recorded tag model (embedder is "
-                    f"{self._tags.name}) — run `audio_pipeline.py rebuild-tags` if searches look off"
+                    f"{self._tags.name}) - using lexical matching until `audio_pipeline.py rebuild-tags`"
                 )
         return self._tags
+
+    def _tags_for_append(self) -> _TagEmbedder:
+        tagger = self._ensure_tags()
+        if self.records and (self.tag_model != tagger.name or self.tag_vectors is None
+                             or self.tag_vectors.shape != (len(self.records), tagger.dim)):
+            raise ValueError("Incompatible tag index. Run audio_pipeline.py rebuild-tags before adding audio.")
+        self.tag_model = tagger.name
+        return tagger
 
     def rebuild_tags(self) -> Dict[str, Any]:
         """Re-embed every record's tag text with the current embedder (no audio decode)."""
@@ -971,7 +979,7 @@ class AudioLibrary:
         if resume:
             self.load()
         existing = set(self._by_id)
-        tagger = self._ensure_tags()
+        tagger = self._tags_for_append()
         clap_e = None if (fast or not clap) else self._ensure_clap()
         if clap_e is not None and not clap_e.ok:
             print("  [audio-lib] CLAP unavailable — tag + spectral index only")
@@ -1128,8 +1136,9 @@ class AudioLibrary:
             clap_e = self._ensure_clap()
             if not clap_e.ok:
                 clap_e = None
+        tagger = self._tags_for_append()
         rec, tag_v, clap_v, spec_v = self._ingest_one(
-            pack, inner, path.read_bytes(), "file", self._ensure_tags(), clap_e, None
+            pack, inner, path.read_bytes(), "file", tagger, clap_e, None
         )
         self.records.append(rec)
         self._reindex_ids()
@@ -1247,8 +1256,10 @@ class AudioLibrary:
         if q_clap is not None and self.clap_vectors is not None and self.clap_vectors.shape[0] == len(self.records):
             scores = 0.6 * _cosine_scores(q_clap, self.clap_vectors)
             via = "clap+tag"
-        if self.tag_vectors is not None and self.tag_vectors.shape[0] == len(self.records):
-            q_tag = self._ensure_tags().embed(query)
+        tagger = self._ensure_tags() if self.tag_vectors is not None else None
+        if (tagger is not None and self.tag_model == tagger.name
+                and self.tag_vectors.shape == (len(self.records), tagger.dim)):
+            q_tag = tagger.embed(query)
             tag_s = _cosine_scores(q_tag, self.tag_vectors)
             scores = scores + (0.4 if via.startswith("clap") else 1.0) * tag_s
         else:
@@ -1257,7 +1268,7 @@ class AudioLibrary:
             for i, rec in enumerate(self.records):
                 rset = set(rec.tags + rec.archetypes + _tokenize(rec.name))
                 scores[i] += len(qset & rset) / max(1, len(qset))
-            via = "lexical" if via == "tag" else via
+            via = "lexical" if via == "tag" else "clap+lexical"
         scores = np.where(mask, scores, -1.0)
         return self._hits_from_scores(scores, k, via)
 

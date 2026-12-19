@@ -459,30 +459,33 @@
   function BarChart({ categories, series, height, horizontal, showValues, style }) {
     const theme = useHostTheme();
     const cats = categories || [];
-    const s0 = (series && series[0] && series[0].data) || [];
-    const max = Math.max(1, ...s0);
-    const hgt = height || (horizontal ? Math.max(120, cats.length * 28) : 180);
+    const all = (series || []).filter(s => s && Array.isArray(s.data));
+    if (!all.length) all.push({ data: [] });
+    const bars = cats.flatMap((category, i) => all.map((s, si) => ({
+      label: all.length === 1 ? category : category + " · " + (s.name || s.label || "Series " + (si + 1)),
+      value: Number(s.data[i]) || 0,
+      color: si === 0 ? theme.accent.primary : seriesColor(theme, si),
+    })));
+    const max = bars.reduce((m, bar) => Math.max(m, bar.value), 1);
+    const hgt = height || (horizontal ? Math.max(120, bars.length * 28) : 180);
     if (horizontal) {
       return h("div", { style: mergeStyle({ display: "flex", flexDirection: "column", gap: 6, height: hgt }, style) },
-        cats.map((c, i) => {
-          const v = Number(s0[i] || 0);
+        bars.map(({ label: c, value: v, color }, i) => {
           return h("div", { key: i, style: { display: "flex", alignItems: "center", gap: 8 } },
             h("div", { style: { width: 120, fontSize: 12, color: theme.text.secondary, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, c),
             h("div", { style: { flex: 1, height: 10, background: theme.fill.secondary, borderRadius: 4 } },
-              h("div", { style: { width: (v / max * 100) + "%", height: "100%", background: theme.accent.primary, borderRadius: 4 } })
+              h("div", { style: { width: (v / max * 100) + "%", height: "100%", background: color, borderRadius: 4 } })
             ),
             showValues ? h("div", { style: { width: 36, fontSize: 12, color: theme.text.tertiary, textAlign: "right" } }, v) : null
           );
         })
       );
     }
-    const w = Math.max(16, Math.floor(100 / Math.max(1, cats.length)));
     return h("div", { style: mergeStyle({ display: "flex", alignItems: "flex-end", gap: 6, height: hgt }, style) },
-      cats.map((c, i) => {
-        const v = Number(s0[i] || 0);
+      bars.map(({ label: c, value: v, color }, i) => {
         return h("div", { key: i, style: { flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 4, height: "100%", justifyContent: "flex-end" } },
           showValues ? h("div", { style: { fontSize: 11, color: theme.text.tertiary } }, v) : null,
-          h("div", { style: { width: "70%", height: (v / max * 100) + "%", background: theme.accent.primary, borderRadius: 3, minHeight: 2 } }),
+          h("div", { style: { width: "70%", height: (v / max * 100) + "%", background: color, borderRadius: 3, minHeight: 2 } }),
           h("div", { style: { fontSize: 10, color: theme.text.tertiary, textAlign: "center" } }, c)
         );
       })

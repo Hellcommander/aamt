@@ -763,9 +763,13 @@ def main(argv=None):
         if o is None or o.cls_name != 'CCompilerBlobCache':
             print('object %d is not a compiled script' % args.object)
             return 2
+        program = o.program()
+        if program is None:
+            print('not assembled: object %d has no usable program' % args.object)
+            return 1
         with open(args.listing, encoding='utf-8') as f:
             text = f.read()
-        before = o.program()['header'][0]
+        before = program['header'][0]
         try:
             o.assemble(text)
         except ValueError as e:

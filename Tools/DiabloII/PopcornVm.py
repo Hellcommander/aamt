@@ -358,7 +358,10 @@ def _by_name(table, label, kind):
     """Index of an external ("name<i>" when it has no name) or a call's function ("name@i", "fn<i>")."""
     m = re.fullmatch(r'(.*)@(\d+)', label)
     if m:
-        return int(m.group(2))
+        index = int(m.group(2))
+        if not table or index >= len(table) or table[index] != m.group(1):
+            raise ValueError('%s "%s" does not match slot %d' % (kind, label, index))
+        return index
     m = re.fullmatch(r'(?:name|fn)(\d+)', label)
     if m and (not table or label not in table):
         return int(m.group(1))
@@ -392,7 +395,7 @@ def assemble(text, names=None, functions=None, constants=None):
             continue
         try:
             out.append(_assemble_line(line, names, functions, constants))
-        except (ValueError, KeyError, IndexError) as e:
+        except (ValueError, KeyError, IndexError, struct.error, OverflowError) as e:
             raise ValueError('line %d: %s\n    %s' % (number, e, raw.strip())) from None
     return out
 
@@ -454,9 +457,7 @@ def _assemble_line(line, names, functions, pool=None):
         name, args = m.group(1), operands(m.group(2))
         if name in _NAMED:
             op, sub = _NAMED[name]
-            if op == 0x70:
-                args = (args + [_NONE, _NONE])[:2]
-            return {'op': op, 'sub': sub, 'regs': [dst] + args}
+            return _fixed_call(name, op, sub, dst, args)
         if name in _FUNCTION_CODES:
             if len(args) not in (1, 2):
                 raise ValueError('%s takes one or two arguments' % name)
@@ -464,10 +465,20 @@ def _assemble_line(line, names, functions, pool=None):
         m2 = re.fullmatch(r'(fn[123]|logic)_?([0-9A-Fa-f]{2})', name)
         if m2:
             op = {'fn1': 0x77, 'fn2': 0x78, 'fn3': 0x79, 'logic': 0x70}[m2.group(1)]
-            return {'op': op, 'sub': int(m2.group(2), 16), 'regs': [dst] + args}
+            return _fixed_call(name, op, int(m2.group(2), 16), dst, args)
         raise ValueError('unknown function "%s"' % name)
     for symbol, op in _ARITH.items():
         parts = rest.split(' %s ' % symbol)
         if len(parts) == 2:
             return {'op': op, 'regs': [dst, operand(parts[0]), operand(parts[1])]}
     raise ValueError('cannot read "%s"' % rest)
+
+
+def _fixed_call(name, op, sub, dst, args):
+    count = _FIXED[op][1] - 1
+    if op == 0x70 and len(args) == 1:
+        args = args + [_NONE]
+    if len(args) != count:
+        expected = 'one or two' if op == 0x70 else str(count)
+        raise ValueError('%s expects %s input(s), got %d' % (name, expected, len(args)))
+    return {'op': op, 'sub': sub, 'regs': [dst] + args}

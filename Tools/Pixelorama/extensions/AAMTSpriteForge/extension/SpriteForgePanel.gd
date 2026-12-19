@@ -283,13 +283,18 @@ func apply_palette_current() -> void:
 	var undo_data := {}
 	var redo_data := {}
 	var cache := {}
-	project.undo_redo.create_action("Sprite Forge: apply palette")
 	for fi in project.frames.size():
 		for li in Forge.pixel_layer_indices(project):
 			if not project.layers[li].visible:
 				continue
 			var cel = project.frames[fi].cels[li]
+			if cel == null:
+				continue
 			var ci = cel.get_image()
+			if ci == null or ci.is_empty():
+				continue
+			if undo_data.is_empty():
+				project.undo_redo.create_action("Sprite Forge: apply palette")
 			ci.add_data_to_dictionary(undo_data)
 			var tmp := Image.new()
 			tmp.copy_from(ci)
@@ -298,6 +303,9 @@ func apply_palette_current() -> void:
 			tmp.convert(ci.get_format())
 			ci.copy_from_custom(tmp, project.is_indexed())
 			ci.add_data_to_dictionary(redo_data)
+	if undo_data.is_empty():
+		_say("No visible pixel cels to recolor")
+		return
 	project.deserialize_cel_undo_data(redo_data, undo_data)
 	project.undo_redo.add_do_method(Global.undo_or_redo.bind(false))
 	project.undo_redo.add_undo_method(Global.undo_or_redo.bind(true))
