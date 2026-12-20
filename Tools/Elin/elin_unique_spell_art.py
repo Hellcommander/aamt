@@ -6,7 +6,7 @@ Every SPELL gets its own visual identity — never reuse system hero concepts.
 Per spell produces:
   - complex concept (1024)  — cinematic spell visualization / FX reference
   - icon (512→48 Act*.png)  — Elin Workshop ability icon
-  - staged copies under Starfield ArcaneConduit/assets/ElinExport/spell_art/
+  - staged copies under Starfield ArcaneConduit/assets/ImportedSpellSources/spell_art/
 
   python elin_unique_spell_art.py catalog          # write spell_art_catalog.json
   python elin_unique_spell_art.py generate         # SD unique icons+concepts (aborts if SD fails; --allow-procedural to override)
@@ -41,8 +41,8 @@ from sd_policy import procedural_fallback  # noqa: E402
 _CATALOG_CFG = _ELIN / "elin_asset_catalog.json"
 _SPELL_ART_CAT = _ELIN / "spell_art_catalog.json"
 _OUT = _ELIN / "Output" / "Concepts" / "Spells"
-_SF_ROOT = Path(r"F:\SteamLibrary\steamapps\common\Starfield")
-_SF_EXPORT = _SF_ROOT / "ArcaneConduit" / "assets" / "ElinExport" / "spell_art"
+_SF_ROOT = Path(json.loads(_CATALOG_CFG.read_text(encoding="utf-8"))["starfield"]["arcaneConduit"]).parent
+_SF_EXPORT = _SF_ROOT / "ArcaneConduit" / "assets" / "ImportedSpellSources" / "spell_art"
 _SF_SPELL_CAT = _SF_ROOT / "ArcaneConduit" / "spells" / "catalog.json"
 
 ICON_STYLE = (

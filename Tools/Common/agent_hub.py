@@ -186,7 +186,7 @@ def _connect() -> sqlite3.Connection:
     db.row_factory = sqlite3.Row
     db.executescript(_SCHEMA)
     have = {r["name"] for r in db.execute("PRAGMA table_info(agents)")}
-    for column in ("client", "title", "person", "role"):  # added after the first version
+    for column in ("client", "title", "person", "role", "account_tag"):  # added after the first version
         if column not in have:
             db.execute(f"ALTER TABLE agents ADD COLUMN {column} TEXT DEFAULT ''")
     if "kind" not in {r["name"] for r in db.execute("PRAGMA table_info(issues)")}:
@@ -429,9 +429,9 @@ def _claim_view(row: sqlite3.Row, db=None) -> Dict[str, Any]:
         "note": row["note"],
         "expires": _stamp(_deadline(db, row, _now()) if db is not None else row["expires"]),
     }
-    if _short(row):
+    if _short(row) or row["kind"] == "path":
         d["idle_min"] = round(max(0.0, _now() - _last_active(row)) / 60, 1)
-        if _busy(row):
+        if _short(row) and _busy(row):
             d["in_use"] = _busy(row)
     if row["project"]:
         d["project"] = row["project"]
@@ -544,7 +544,51 @@ def _touch(db, agent: str) -> None:
     db.execute("UPDATE claims SET expires=?+ttl WHERE agent=?", (now, agent))
 
 
-def _try_grant(db, agent, kind, project, target, lo, hi, note, ttl, pid: int = 0) -> Tuple[Optional[int], List[sqlite3.Row]]:
+def _local_client(db, agent):
+    row = db.execute("SELECT client,person,role,account_tag FROM agents WHERE id=?", (agent,)).fetchone()
+    if not row or row["person"] or row["role"] == "advisor":
+        return "", ""
+    client = " ".join((row["client"] or "").casefold().split())
+    return ("chatgpt" if client in {"chatgpt", "codex"} else client), row["account_tag"] or ""
+
+
+def _handoff(db, agent, blockers, switch_claim_id=0):
+    """Reclaim only conflicting idle local leases, atomically with the new grant."""
+    client, tag = _local_client(db, agent)
+    if not client:
+        return False
+    now = _now()
+    for row in blockers:
+        if row["kind"] != "path" and not _short(row):
+            return False
+        other, old_tag = _local_client(db, row["agent"])
+        if client != other or json.loads(row["collaborators"] or "[]"):
+            return False
+        if tag and old_tag:
+            if tag == old_tag:
+                return False
+        elif row["id"] != switch_claim_id:
+            return False
+        if now - _last_active(row) < 300:
+            return False
+        # Protect an install's path leases while the runner or game is alive.
+        for game in db.execute("SELECT * FROM claims WHERE agent=? AND kind='resource'", (row["agent"],)):
+            if _short(game) and _busy(game):
+                return False
+        # Never bypass an earlier conflicting request.
+        for w in db.execute("SELECT * FROM waiters ORDER BY id"):
+            if _clashes(row, w["kind"], w["project"], w["target"], w["lo"], w["hi"]):
+                if w["agent"] != agent:
+                    return False
+                break
+    for row in blockers:
+        db.execute("DELETE FROM claims WHERE id=?", (row["id"],))
+        _post(db, "hub", row["agent"], f"Idle claim {row['id']} on {row['target']} released for {agent} after an account switch. Reclaim before editing.")
+        _post(db, "hub", agent, f"Reclaimed idle lock {row['id']} on {row['target']} from {row['agent']}. Check unfinished edits before writing.")
+    return True
+
+
+def _try_grant(db, agent, kind, project, target, lo, hi, note, ttl, pid: int = 0, switch_claim_id: int = 0) -> Tuple[Optional[int], List[sqlite3.Row]]:
     # The game slot's short idle limit is applied in _deadline, not stored in ttl: hub
     # processes started before it existed delete a claim at `expires`, and would
     # otherwise drop a game claim in the middle of a bot run.
@@ -552,7 +596,7 @@ def _try_grant(db, agent, kind, project, target, lo, hi, note, ttl, pid: int = 0
         r for r in db.execute("SELECT * FROM claims").fetchall()
         if _clashes(r, kind, project, target, lo, hi) and not _holds(r, agent)
     ]
-    if blockers:
+    if blockers and not _handoff(db, agent, blockers, switch_claim_id):
         return None, blockers
     now = _now()
     # Asking again for something this agent already owns renews that claim instead of adding a row.
@@ -603,7 +647,7 @@ def _expire(db) -> None:
               f"Your claim on {row['kind']} '{row['target']}' (claim {row['id']}) was released: no hub call from you for {idle} min"
               + (" while another agent was waiting for it" if wanted else "")
               + ", and no tool run of yours or the game was running. Claim it again (or run the tool with AGENT_HUB_AGENT) when you need it.")
-    if gone:
+    if gone or db.execute("SELECT 1 FROM waiters LIMIT 1").fetchone():
         _serve_waiters(db)
 
 
@@ -642,7 +686,12 @@ def _normalize_claim(kind: str, project: str, target: str, formid_from: Any, for
 # --------------------------------------------------------------------------
 
 def sign_in(agent: str, client: str = "", title: str = "", provider: str = "", model: str = "",
-            capabilities: Optional[List[str]] = None, task: str = "", person: str = "", role: str = "") -> Dict[str, Any]:
+            capabilities: Optional[List[str]] = None, task: str = "", person: str = "", role: str = "",
+            account_tag: str = "") -> Dict[str, Any]:
+    # A routing hint for local sessions only. Never infer account from chat/agent IDs.
+    account_tag = "" if person else (os.environ.get("AGENT_HUB_ACCOUNT_TAG") or account_tag).strip().casefold()
+    if account_tag and not re.fullmatch(r"[a-z0-9_-]{1,48}", account_tag):
+        raise HubError("Use a short non-secret account alias, letters, digits, _ or - only.")
     client, title = " ".join(client.split())[:60], " ".join(title.split())[:120]
     asked_role = (role or "").strip().lower()
     role = asked_role or "worker"
@@ -654,7 +703,10 @@ def sign_in(agent: str, client: str = "", title: str = "", provider: str = "", m
         if coop and coop["on"] and coop["kind"] == "advisor" and not asked_role:
             role = "advisor"  # chat co-op is on for this app: its chats advise, they do not edit
         now = _now()
-        seen = db.execute("SELECT person FROM agents WHERE id=?", (agent,)).fetchone()
+        seen = db.execute("SELECT person,account_tag FROM agents WHERE id=?", (agent,)).fetchone()
+        if seen and (seen["account_tag"] or "") != account_tag and db.execute(
+                "SELECT 1 FROM claims WHERE agent=? UNION ALL SELECT 1 FROM waiters WHERE agent=?", (agent,agent)).fetchone():
+            raise HubError("Agent name in use with another account label. Use a unique agent name.")
         if seen is not None and (seen["person"] or "") != person:
             whose = f"{seen['person']}'s" if seen["person"] else "an agent on the hub's own machine"
             raise HubError(f"the name '{agent}' is already {whose}; pick another agent name")
@@ -665,7 +717,7 @@ def sign_in(agent: str, client: str = "", title: str = "", provider: str = "", m
             " last_seen=excluded.last_seen",
             (agent, client, title, provider, model, json.dumps(capabilities or []), task, now, now),
         )
-        db.execute("UPDATE agents SET person=?, role=? WHERE id=?", (person, role, agent))
+        db.execute("UPDATE agents SET person=?, role=?, account_tag=? WHERE id=?", (person, role, account_tag, agent))
         open_issues = [_issue_brief(db, r) for r in db.execute(
             "SELECT * FROM issues WHERE status NOT IN ('resolved','closed') ORDER BY updated DESC LIMIT 10").fetchall()]
         # No broadcast: a sign-in is not a message anyone has to read. Others see it in
@@ -677,6 +729,10 @@ def sign_in(agent: str, client: str = "", title: str = "", provider: str = "", m
         ]
     out = {"signed_in": agent, "projects": sorted(load_projects()), "other_active_agents": others,
            **({"open_issues": open_issues} if open_issues else {})}
+    if not person and role == "worker":
+        out["local_handoff"] = ("Account label set. Same-account claims remain exclusive. Renew before editing after any five-minute pause."
+                                if account_tag else
+                                "No account label. Automatic account handoff disabled. Use a stable account_tag at sign-in or explicitly confirm a paused account switch.")
     if role == "advisor":
         out["you_are"] = ("an advisor: you give advice and ideas and edit nothing. Questions waiting for advice are the open issues "
                           "that need 'advice' (issue_list needs=advice). Read one with issue_get, answer with issue_comment kind=advice."
@@ -689,7 +745,7 @@ def sign_in(agent: str, client: str = "", title: str = "", provider: str = "", m
 
 
 def claim(agent: str, kind: str, target: str, project: str = "", formid_from: Any = None, formid_to: Any = None,
-          note: str = "", ttl_minutes: float = DEFAULT_TTL / 60, wait: bool = False) -> Dict[str, Any]:
+          note: str = "", ttl_minutes: float = DEFAULT_TTL / 60, wait: bool = False, switch_claim_id: int = 0) -> Dict[str, Any]:
     project, target, lo, hi = _normalize_claim(kind, project, target, formid_from, formid_to)
     ttl = max(60.0, float(ttl_minutes) * 60)
     with _tx() as db:
@@ -697,7 +753,7 @@ def claim(agent: str, kind: str, target: str, project: str = "", formid_from: An
         _touch(db, agent)
         if _is_advisor(db, agent):
             raise HubError("you signed in as an advisor: advisors edit nothing, so they hold no claims. Give your advice on the issue thread.")
-        claim_id, blockers = _try_grant(db, agent, kind, project, target, lo, hi, note, ttl)
+        claim_id, blockers = _try_grant(db, agent, kind, project, target, lo, hi, note, ttl, switch_claim_id=switch_claim_id)
         if claim_id:
             return {"granted": True, "claim_id": claim_id}
         what = f"{kind} '{target}'" + (f" in {project}" if project else "")
@@ -718,6 +774,19 @@ def claim(agent: str, kind: str, target: str, project: str = "", formid_from: An
             "queued": bool(wait),
             "next": "The holders were told. Work on something else, message them, or ask them to share the claim.",
         }
+        client, tag = _local_client(db, agent)
+        if client and kind in ("path", "resource"):
+            for row, view in zip(blockers, out["held_by"]):
+                other, old_tag = _local_client(db, row["agent"])
+                if client != other or view.get("shared_with") or (kind == "resource" and not _short(row)):
+                    continue
+                if tag and old_tag and tag == old_tag:
+                    view["handoff"] = "Same account. Normal exclusivity applies."
+                    continue
+                view["handoff_earliest"] = _stamp(_last_active(row) + 300)
+                view["handoff"] = ("Different local accounts. Retry after five idle minutes or queue with wait=true."
+                                   if tag and old_tag else
+                                   "Unknown account. Only if the user confirms a paused different account, retry after five idle minutes with switch_claim_id set to this claim ID.")
         if short:
             out["auto_release"] = (f"'{target}' is released by itself when its holder makes no hub call for "
                                    f"{RESOURCE_CONTESTED / 60:g} min from now and nothing it started is running (see 'expires')."
@@ -2047,6 +2116,7 @@ TOOLS: List[Tuple[str, Callable[..., Dict[str, Any]], str, Dict[str, Any], List[
     ("sign_in", sign_in, "Register with the hub before anything else, so other agents can tell who is working on a file: they are shown "
      "your client and chat title wherever your claims and unfinished edits appear. Returns the projects and who else is active.",
      {"agent": _s("A stable, unique name for you, e.g. 'claude-spells'."),
+      "account_tag": _s("Optional stable non-secret local account alias. Use the same alias for all chats on one account. Never guess or use chat IDs. Different aliases on the same client can reclaim idle locks after five minutes."),
       "title": _s("The title of this chat or session as the user sees it in their app. If you cannot see it, a few words that name this conversation."),
       "client": _s("The app you run in: Claude Code, Cursor, CortexIDE, ChatGPT, ... Filled in from the MCP handshake when left out."),
       "role": _s("worker (default: you can edit files) or advisor (a chat that only gives advice and ideas: it can read issues and "
@@ -2064,6 +2134,7 @@ TOOLS: List[Tuple[str, Callable[..., Dict[str, Any]], str, Dict[str, Any], List[
       "target": _s("Path/glob ('src/Spells/**'), plugin name ('ArcaneConduit.esm') or resource name ('game')."),
       "project": _PROJECT, "formid_from": _s("First FormID of the block, hex (formid claims)."),
       "formid_to": _s("Last FormID of the block, hex."), "note": _s("Why you need it; shown to others."),
+      "switch_claim_id": _s("Only after the user confirms the other account is paused. Exact idle claim ID for a switch when account labels are missing. Same-account, shared and busy claims stay protected.", "integer"),
       "ttl_minutes": _s("Minutes the claim survives without contact from you (default 120; 'game' at most 20, "
                         "5 once someone else asks, kept while your run or the game is going).", "number"),
       "wait": _s("Queue for it if it is held; you get a message when it is granted.", "boolean")}, ["kind", "target"]),
@@ -2457,6 +2528,8 @@ def gate(resource: str, agent: str = "", label: str = "", pid: int = 0) -> Tuple
         rows = [r for r in db.execute("SELECT * FROM claims WHERE kind='resource' AND target=?", (target,)).fetchall()]
         known = bool(agent) and db.execute("SELECT 1 FROM agents WHERE id=?", (agent,)).fetchone() is not None
         others = [r for r in rows if not (agent and _holds(r, agent))]
+        if others and known and _handoff(db, agent, others):
+            others = []
         if others:
             r = others[0]
             why = f" ({r['note']})" if r["note"] else ""

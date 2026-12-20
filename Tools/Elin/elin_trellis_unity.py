@@ -55,6 +55,7 @@ def cfg_paths(cat: Dict[str, Any]) -> Dict[str, Path]:
         "cursor": Path(cat.get("cursorAssetsDir") or ""),
         "sf_assets": Path(sf["assets"]),
         "sf_concepts": Path(sf["concepts"]),
+        "sf_ui": Path(sf["arcaneConduit"]) / "assets" / "Transcendence" / "Concepts" / "ArcaneUI",
         "shared_meshes": Path(sf["sharedMeshes"]),
         "shared_concepts": Path(sf["sharedConcepts"]),
     }
@@ -303,12 +304,12 @@ def deploy_ui(cat: Dict[str, Any]) -> int:
         n += 1
         print(f"[ui] {target.name}")
     # also publish UI concepts to Starfield art folder for reference
-    sf_ui = paths["sf_concepts"] / "ElinUI"
+    sf_ui = paths["sf_ui"]
     if not elin_keep.DRY_RUN:
         sf_ui.mkdir(parents=True, exist_ok=True)
     for png in ui_src.glob("elin_ui_*.png"):
-        if elin_keep.may_write(sf_ui / png.name):
-            shutil.copy2(png, sf_ui / png.name)
+        if elin_keep.may_write(sf_ui / png.name.replace("elin_ui_", "arcane_ui_", 1)):
+            shutil.copy2(png, sf_ui / png.name.replace("elin_ui_", "arcane_ui_", 1))
     return n
 
 

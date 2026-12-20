@@ -6,7 +6,7 @@ folder, writes:
   - Texture/{Act}.png                 48x48 (Elin)
   - Output/Concepts/Spells/Concept/   full concept
   - Output/Concepts/Spells/Icon/      128x128
-  - Starfield .../ElinExport/spell_art/
+  - Starfield .../ImportedSpellSources/spell_art/
 
   python elin_deploy_cursor_spell_art.py
   python elin_deploy_cursor_spell_art.py --act ActBloodBolt
@@ -26,7 +26,7 @@ _CFG = json.loads((_ELIN / "elin_asset_catalog.json").read_text(encoding="utf-8"
 _ASSETS = Path(_CFG["cursorAssetsDir"])
 _MOD = Path(_CFG["modPath"])
 _OUT = _ELIN / "Output" / "Concepts" / "Spells"
-_SF = Path(_CFG["starfield"]["arcaneConduit"]) / "assets" / "ElinExport" / "spell_art"
+_SF = Path(_CFG["starfield"]["arcaneConduit"]) / "assets" / "ImportedSpellSources" / "spell_art"
 
 
 def deploy_one(act: str, src: Path) -> None:

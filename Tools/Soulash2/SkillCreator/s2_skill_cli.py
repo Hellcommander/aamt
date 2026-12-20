@@ -3010,6 +3010,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     m = sub.add_parser("mine", help="Rebuild effect catalog from docs + core_2 + workshop + Soulash 2.exe")
     m.set_defaults(func=cmd_mine)
+    import s2_research
+    s2_research.register(sub)
 
     le = sub.add_parser("list-effects", help="List mined effects")
     le.add_argument("--kind", choices=["ability", "ability_key", "passive", "amplifier", "amplifier_field", "stacker", "stacker_field"])

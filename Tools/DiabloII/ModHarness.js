@@ -630,6 +630,35 @@ const DIRS = ['global/excel/', 'global/excel/base/'];
 const NAME_COLUMNS = [['skills', 'skill'], ['skilldesc', 'skilldesc'], ['missiles', 'Missile'], ['states', 'state'], ['monstats', 'Id'], ['monstats2', 'Id'],
   ['pettype', 'pet type'], ['itemstatcost', 'Stat'], ['overlay', 'overlay'], ['events', 'event'], ['monai', 'AI'], ['montype', 'type'], ['monseq', 'sequence']];
 const NAME_MAX = 47; // TEXCELINDEX_STRSIZE 48 with the NUL
+// An installed SkillLimits overrides the item stat width at runtime. Keep the
+// vanilla warning for a missing plugin, absent/ambiguous config or portable tests.
+function installedSkillBits(loader) {
+  const dll = path.join(loader, 'plugins', 'skilllimits.dll');
+  const cfg = path.join(loader, 'config', 'skilllimits.toml');
+  if (!fs.existsSync(dll) || !fs.statSync(dll).size || !fs.existsSync(cfg)) return null;
+  const lines = fs.readFileSync(cfg, 'utf8').split(/\r?\n/).filter(s => /^\s*skill_param_bits\s*=/.test(s));
+  const match = lines.length === 1 && lines[0].match(/^\s*skill_param_bits\s*=\s*(9|1[0-6])\s*(?:#.*)?$/);
+  return match ? Number(match[1]) : null;
+}
+const installedBits = installedSkillBits(path.join(opt.game, 'mods', 'D2RMM', 'd2rloader'));
+if (installedBits) console.log('SkillLimits installed, assuming configured item width of ' + installedBits + ' bits');
+
+// A classless launcher can legitimately use its summoner's or base spell's
+// damage. Require a link in the generated ruleset, never a name exemption.
+function damageRoute(row, owner, col, monsters, properties, variants) {
+  if (!owner || !owner.charclass || row.charclass || row.skilldesc ||
+      !(+owner.MaxDam > 0 || +owner.EMax > 0)) return null;
+  if (variants.get(row) === owner && lower(owner[col]) === lower(row[col])) return 'modifier';
+  const pet = owner.summon && monsters.get(lower(owner.summon));
+  if (!pet) return null;
+  const same = s => lower(s) === lower(row.skill);
+  if (Object.keys(pet).some(k => /^Skill[1-8]$/.test(k) && same(pet[k]))) return 'summon';
+  const props = pet.MonProp && properties.get(lower(pet.MonProp));
+  if (props && ['', ' (N)', ' (H)'].every(suffix =>
+    Object.keys(props).some(k => /^prop\d+$/.test(k) && props[k + suffix] === 'death-skill' &&
+      same(props[k.replace('prop', 'par') + suffix]) && +props[k.replace('prop', 'chance') + suffix] > 0))) return 'death-skill';
+  return null;
+}
 const nameLimitsInstalled = fs.existsSync(path.join(opt.game, 'mods', 'D2RMM', 'd2rloader', 'plugins', 'namelimits.dll'));
 
 DIRS.forEach((dir) => {
@@ -653,7 +682,20 @@ DIRS.forEach((dir) => {
   skills.rows.forEach((r) => { skillBy[lower(r.skill)] = r; });
   const missileBy = {};
   missiles.rows.forEach((r) => { missileBy[lower(r.Missile)] = r; });
-  const monsterIds = new Set(monstats.rows.map((r) => lower(r.Id)));
+  const monsters = new Map(monstats.rows.map(r => [lower(r.Id), r]));
+  const monsterIds = new Set(monsters.keys());
+  const index = skills.rows.filter(r => r.skill !== 'Expansion');
+  const variants = new Map();
+  const choices = files[dir + 'd2rloader/skillmodifiers/modifiers.txt'];
+  if (typeof choices === 'string') {
+    for (const m of parseTsv(choices).rows) {
+      if (!['1', '2', '3'].includes(m.mode) || !(+m.variant > 0) || !index[m.modifier]) continue;
+      const variant = index[m.variant];
+      if (variant && index[m.skill]) variants.set(variant, index[m.skill]);
+    }
+  }
+  const propTable = files[dir + 'monprop.txt'];
+  const properties = new Map(((propTable && propTable.rows) || []).map(p => [lower(p.Id), p]));
   const stateIds = new Set(states.rows.map((r) => lower(r.state)));
   const pets = new Set(pettype.rows.map((r) => lower(r['pet type'])));
   const descBy = {};
@@ -687,7 +729,7 @@ DIRS.forEach((dir) => {
   // items unless the SkillLimits plugin (or a mod that raises those bits) widens them. Characters
   // saved with one width need the same width to read their items.
   const skillLimit = now('global/excel/itemstatcost.txt', 'tsv').rows.find((x) => lower(x.Stat) === 'item_singleskill');
-  const paramBits = skillLimit && Number(skillLimit['Save Param Bits']) > 0 ? Number(skillLimit['Save Param Bits']) : 9;
+  const paramBits = installedBits ?? (skillLimit && Number(skillLimit['Save Param Bits']) > 0 ? Number(skillLimit['Save Param Bits']) : 9);
   const itemMax = (1 << paramBits) - 1;
   skills.rows.forEach((r, i) => {
     if (!freshNames.has(lower(r.skill))) return;
@@ -786,7 +828,10 @@ DIRS.forEach((dir) => {
       if (!r[c]) return;
       const m = missileBy[lower(r[c])];
       if (!m) return bad(`${who}.${c} = ${r[c]}: no such missile`);
-      if (m.Skill && lower(m.Skill) !== lower(who)) warn(`${who}.${c} = ${r[c]} takes its damage from the skill ${m.Skill}`);
+      if (!m.Skill || lower(m.Skill) === lower(who)) return;
+      const route = damageRoute(r, skillBy[lower(m.Skill)], c, monsters, properties, variants);
+      if (route) console.log('  verified ' + route + ' damage: ' + who + '.' + c + ' -> ' + m.Skill);
+      else warn(`${who}.${c} = ${r[c]} takes its damage from the skill ${m.Skill}`);
     });
     if (r.summon && !monsterIds.has(lower(r.summon))) bad(`${who}.summon = ${r.summon}: no such monster`);
     if (r.pettype && !pets.has(lower(r.pettype))) bad(`${who}.pettype = ${r.pettype}: no such pet type`);

@@ -24,7 +24,7 @@ _CFG = json.loads((_ELIN / "elin_asset_catalog.json").read_text(encoding="utf-8"
 _MOD = Path(_CFG["modPath"])
 _TOOLS_EXPORT = _ELIN / "Exports" / "LivingWeaponSystem"
 _SF_EXPORT = (
-    Path(_CFG["starfield"]["arcaneConduit"]) / "assets" / "ElinExport" / "LivingWeaponSystem"
+    Path(_CFG["starfield"]["arcaneConduit"]) / "assets" / "ImportedSpellSources" / "LivingWeaponSystem"
 )
 
 # Core trees the user pointed at
@@ -320,7 +320,7 @@ def main() -> int:
 |---|---|
 | Living Weapon / Biomagic | `{_TOOLS_EXPORT}` |
 | Starfield mirror | `{_SF_EXPORT}` |
-| Spell art (Cursor) | `.../ElinExport/spell_art` |
+| Spell art (Cursor) | `.../ImportedSpellSources/spell_art` |
 
 Living weapon pack regenerated: {datetime.now(timezone.utc).isoformat()}
 """,
